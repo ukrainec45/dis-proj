@@ -19,3 +19,6 @@
 *.pt
 *.ckpt
 *.safetensors
+/drive_cache/
+/research-drive.conf
+/rclone.conf
