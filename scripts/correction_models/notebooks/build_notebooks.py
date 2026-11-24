@@ -220,6 +220,20 @@ else:
 backend = initialize_backend(RUNTIME, CAMP_CHECKPOINT)
 print('Initialization profile:', backend.initialization_profile)
 '''),
+    md('## Поворот великих карт при обмеженій RAM\nУвімкнений адаптер записує великі результати '
+       'повороту у файловий буфер на локальному диску Colab. Використовуються та сама авторська '
+       'функція, affine-матриця, інтерполяція та розміри. Звичайна вихідна карта все ще займає RAM. '
+       'Потрібен вільний локальний диск; це не абсолютна гарантія від OOM. Старі записи й campaign.json '
+       'не переписуються, адаптер і RAM-події реєструються окремо в OUTPUT/sessions. '
+       'Час/RSS із різними способами зберігання карт потрібно розрізняти під час аналізу.'),
+    code('''from scripts.correction_models.runtime_adapters.mapped_rotation import enable_mapped_rotation
+USE_FILE_BACKED_ROTATION = True
+if USE_FILE_BACKED_ROTATION:
+    memory_adapter = enable_mapped_rotation(
+        backend, OUTPUT, RUNTIME / 'rotation_buffers',
+        progress=lambda message: print(message, flush=True))
+    print('Memory adapter session:', memory_adapter)
+'''),
     code('''from scripts.correction_models.campaign import run_collection
 MAX_NEW_ATTEMPTS = 1  # First normal-mode attempt; after success use 120.
 MAX_SECONDS = 3300  # Soft limit: the currently running attempt is allowed to finish.
@@ -235,6 +249,45 @@ print(json.dumps(summary, indent=2))
        'причину; старий запис не перезаписується автоматично. `dataset.json` з’явиться після всіх 1920 спроб. '
        'Фінальні тестові результати не показуються в поточному зведенні.'),
 ], gpu=True)
+
+write('03_complete_collection_cpu.ipynb', [
+    md('# Завершення збору на CPU\nВикористовуємо готові GPU-записи з тієї самої OUTPUT. '
+       'GPU backend не ініціалізується. Нові результати CPU float32 зберігаються окремо; '
+       'можлива числова відмінність від GPU AMP явно зафіксована в походженні даних.'),
+    code(setup),
+    code("REQUIREMENTS = 'requirements-colab.txt'\n"+install),
+    md('Після запитаного перезапуску виконайте початкові комірки з INSTALL_DEPENDENCIES=False. '
+       'Залиште старі DATA, SELECTION та OUTPUT. Інвентаризацію й відбір повторювати не потрібно.'),
+    code('''import json
+import torch
+DATA = EXPERIMENT / 'data/main-v1'
+SELECTION = DATA / 'selection.json'
+OUTPUT = EXPERIMENT / 'results/main-v3-cusolver'
+RUNTIME = Path('/content/correction_models_cpu_runtime')
+CAMP_CHECKPOINT = None
+os.environ['VISIBILITY_MODEL_CACHE'] = str(EXPERIMENT / 'model_cache')
+torch.set_num_threads(2)
+assert SELECTION.is_file() and (OUTPUT / 'campaign.json').is_file(), 'Use your existing selection and GPU output paths'
+'''),
+    code('''from scripts.correction_models.runtime_adapters.cpu_completion import run_cpu_completion
+MAX_NEW_ATTEMPTS = 1  # After the first successful CPU attempt, set 99.
+summary = run_cpu_completion(
+    SELECTION, OUTPUT, RUNTIME, checkpoint=CAMP_CHECKPOINT,
+    max_new_attempts=MAX_NEW_ATTEMPTS, max_seconds=None,
+    inverse_backend='scipy_float64',
+    progress=lambda message: print(message, flush=True),
+)
+print(json.dumps(summary, indent=2))
+'''),
+    md('Для CPU LU-збою GP-блоку використовується SciPy float64 inverse з поверненням у вхідний dtype. '
+       'NaN/inf і погана нев’язка зупиняють запуск; автоматичного ремонту матриці немає. '
+       'Нові JSON — OUTPUT/cpu_completion_scipy_v1/records. Успішні GPU та попередні CPU спроби '
+       'пропускаються. Старі CPU-помилки залишаються як докази й повторюються в новій гілці. '
+       'Після всіх 1920 спроб об’єднаний dataset-cpu-scipy-completed.json з’явиться в OUTPUT; '
+       'саме цей шлях вкажіть як DATASET у ноутбуці навчання. Вихідні GPU records/campaign.json '
+       'не переписуються. CPU-час і пам’ять аналізуйте окремо. CPU також потребує RAM для моделей '
+       'і вихідної карти; поворот використовує файловий буфер і потребує місця на локальному диску.'),
+])
 
 write('02_train_evaluate_cpu.ipynb', [
     md('# Correction models: навчання й незалежний тест\nДостатньо CPU runtime. Ваги CAMP/RoMa не завантажуються: '
