@@ -45,9 +45,11 @@ the nadir monochrome camera, IMU, synchronization, and offline ground-truth
 streams, and writes a compact ROS 2 Jazzy bag. LiDAR is excluded. The resulting
 data supports normal VIO and post-initialization camera-blackout propagation;
 it does not define a separate standalone INS model. A Bell412 replay runner,
-compressed-image decoder, and pinned OpenVINS configuration now live in
-`propagation/ubuntu/`. The run-log adapter still needs FRL-reference support
-before MUN-FRL results can be used for model fitting.
+compressed-image decoder, and pinned OpenVINS configuration live in
+`propagation/ubuntu/`. The run-log adapter now supports the FRL pose export.
+Use [the Colab notebook](propagation/openvins_munfrl_drift_colab.ipynb)
+to replay the prepared Bell412-1 bag and build a single-flight propagation
+pilot. Its fit and validation intervals belong to the same flight.
 
 If the circle is smaller than the grid geometry and intersects no edge, input
 preparation fails explicitly. The operator must then increase the justified

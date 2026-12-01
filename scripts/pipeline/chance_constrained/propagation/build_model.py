@@ -29,7 +29,7 @@ def _quality_checks(records, run_logs, config):
     passed = True
     for run in config.runs:
         log = run_logs[run.run_id]
-        if run.visual_regime == "nominal_20hz":
+        if run.visual_regime.startswith("nominal_"):
             coverage = float(log.post_initialization_coverage)
             nominal_coverage[run.run_id] = coverage
             passed = passed and coverage >= .95
@@ -53,7 +53,7 @@ def _quality_checks(records, run_logs, config):
         operational = [
             record.horizontal_position_error_m for record in records
             if record.duration_s == duration
-            and record.visual_regime == "nominal_20hz"
+            and record.visual_regime.startswith("nominal_")
             and record.start_mode == "vio_operational"
             and record.end_mode == "vio_operational"
         ]
@@ -151,6 +151,9 @@ def build_propagation_model(config_path, output_dir, *, force=False):
         "supported_group_count": int(np.count_nonzero(final_model["supported"])),
         "validation": validation,
     }
+    fit_datasets = {run.dataset_id for run in config.runs if run.split == "fit"}
+    validation_datasets = {run.dataset_id for run in config.runs if run.split == "validation"}
+    summary["validation_dataset_overlap"] = sorted(fit_datasets & validation_datasets)
     manifest = build_manifest(config, validation)
 
     with tempfile.TemporaryDirectory(dir=output) as temporary:

@@ -6,6 +6,9 @@ from .utils.terrain import (compute_roughness, compute_slope, compute_std,
                             compute_tpi, compute_tri)
 
 
+TERRAIN_WEIGHTS = {"slope": .25, "tri": .25, "tpi": .15, "std": .20, "roughness": .15}
+
+
 def robust_normalize(array, p_low=2, p_high=98):
     p_min, p_max = np.percentile(array, (p_low, p_high))
     if p_min == p_max:
@@ -83,7 +86,7 @@ def compute_rgb_localization_metric(rgb_grid, window=7, alpha=0.9, beta=0.6):
 def terrain_quality(dem, px_res=10, window_size=7,
                     weights=None):
     """Return notebook terrain quality and its normalized component layers."""
-    weights = weights or {"slope": .25, "tri": .25, "tpi": .15, "std": .20, "roughness": .15}
+    weights = weights or TERRAIN_WEIGHTS
     raw = {"slope": compute_slope(dem, px_res), "tri": compute_tri(dem, window_size),
            "tpi": compute_tpi(dem, window_size), "std": compute_std(dem, window_size),
            "roughness": compute_roughness(dem, window_size)}

@@ -12,6 +12,7 @@ shapely>=2,<3
 
 # Visual localization and reporting
 matplotlib>=3.8,<4
+psutil>=5.9,<8
 opencv-python>=4.9,<5
 scikit-image>=0.22,<1
 

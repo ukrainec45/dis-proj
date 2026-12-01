@@ -44,8 +44,12 @@ def fit_temperature(p, y):
 
 def input_matrix(inputs, features, embedding_dim):
     rows = []
+    geometry_candidate = not embedding_dim and set(features).issubset(GEOMETRY)
     for value in inputs:
-        if set(value) != {'features', 'camp'} or set(value['features']) != set(ALL_FEATURES):
+        if set(value) != {'features', 'camp'}:
+            raise ValueError('Pre-flight feature allowlist failed; labels/GT are not model inputs')
+        supplied = set(value['features'])
+        if supplied != set(ALL_FEATURES) and not (geometry_candidate and supplied == set(GEOMETRY)):
             raise ValueError('Pre-flight feature allowlist failed; labels/GT are not model inputs')
         if not np.isfinite(list(value['features'].values())).all():
             raise ValueError('Nonfinite pre-flight features')

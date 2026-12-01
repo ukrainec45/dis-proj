@@ -15,8 +15,7 @@ import numpy as np
 from .cell_vectors import (build_cell_vectors, build_edge_terrain_excess,
                            landing_site_coordinates, select_landing_sites,
                            to_planner_layers)
-from .nav_quality import (compute_localization_metric,
-                          compute_rgb_localization_metric, terrain_grid_quality)
+from .nav_quality import compute_rgb_localization_metric, robust_normalize
 from .raster import (create_grid, get_path, read_dem_aoi, read_dem_grid,
                      read_image_aoi, read_rgb_aoi)
 from .visibility import (aggregate_to_planner_grid, combine_sources,
@@ -50,29 +49,23 @@ def build_layers(r10m_dir, dem_path, aoi_path, output_path, nfz_path=None,
     points = gpd.read_file(mission_points_path).to_crs("EPSG:32635")
     if rgb_image_path is not None:
         rgb, extent, transform = read_rgb_aoi(rgb_image_path, aoi, pixel_size_m)
-        rgb_grid = create_grid(rgb, cell_size_m, pixel_size_m)
         dem = read_dem_grid(dem_path, aoi.crs, transform, rgb.shape[0], rgb.shape[1])
-        rows, cols = len(rgb_grid), len(rgb_grid[0])
-        phi_vis, _, _ = compute_rgb_localization_metric(rgb_grid)
     else:
         if r10m_dir is None:
             raise ValueError("provide either r10m_dir or rgb_image_path")
-        paths = {band: get_path(r10m_dir, band) for band in ("B02", "B03", "B04", "B08")}
+        paths = {band: get_path(r10m_dir, band) for band in ("B02", "B03", "B04")}
         if any(path is None for path in paths.values()):
             missing = [band for band, path in paths.items() if path is None]
             raise FileNotFoundError(f"Sentinel-2 bands not found: {', '.join(missing)}")
         b04, extent = read_image_aoi(paths["B04"], aoi)
-        b08, _ = read_image_aoi(paths["B08"], aoi)
         b02, _ = read_image_aoi(paths["B02"], aoi)
         b03, _ = read_image_aoi(paths["B03"], aoi)
+        rgb = (255 * robust_normalize(np.dstack((b04, b03, b02)))).astype(np.uint8)
         dem, _ = read_dem_aoi(dem_path, paths["B04"], aoi)
-        b4_grid = create_grid(b04[:, :, np.newaxis], cell_size_m, pixel_size_m)
-        b8_grid = create_grid(b08[:, :, np.newaxis], cell_size_m, pixel_size_m)
-        rows, cols = len(b4_grid), len(b4_grid[0])
-        phi_vis, _, _ = compute_localization_metric(b4_grid, b8_grid)
+    rgb_grid = create_grid(rgb, cell_size_m, pixel_size_m)
+    rows, cols = len(rgb_grid), len(rgb_grid[0])
+    phi_vis, _, _ = compute_rgb_localization_metric(rgb_grid)
     dem_grid = create_grid(dem[:, :, np.newaxis], cell_size_m, pixel_size_m)
-    weights = {"slope": .25, "tri": .25, "tpi": .15, "std": .20, "roughness": .15}
-    phi_ter = terrain_grid_quality(dem_grid, pixel_size_m, 7, weights)
     u_wind, v_wind = generate_synthetic_wind(rows, cols, base_speed=6.0,
                                                base_dir_deg=240, perturbation_scale=2.5,
                                                smoothness=1.5, seed=wind_seed)
@@ -104,14 +97,11 @@ def build_layers(r10m_dir, dem_path, aoi_path, output_path, nfz_path=None,
         visibility_planner = np.ones((rows, cols), dtype=float)
         visibility_source = "clear"
 
-    cells = build_cell_vectors(extent, rows, cols, dem_grid, phi_vis, phi_ter,
+    cells = build_cell_vectors(extent, rows, cols, dem_grid, phi_vis,
                                visibility_planner, u_wind, v_wind, nfz)
     layers = to_planner_layers(cells, rows, cols)
     layers["edge_terrain_excess_m"] = build_edge_terrain_excess(dem_grid)
-    # Preserve the two sources separately for thesis ablations.  The planner
-    # continues to consume only nav_density = max(visual_richness, rugosity).
     layers["visual_richness"] = phi_vis.astype(float)
-    layers["rugosity"] = phi_ter.astype(float)
     def point_to_cell(point):
         x = int((point.x - extent[0]) * cols / (extent[1] - extent[0]))
         y = int((extent[3] - point.y) * rows / (extent[3] - extent[2]))

@@ -102,7 +102,28 @@ def compute_slope(dem, px_res=10):
     return np.sqrt(dx**2 + dy**2)
 
 
+def _small_dem_windows(dem, window_size):
+    """Materialize bounded 2-D windows in the same order as generic_filter."""
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    data = np.asarray(dem)
+    if (data.ndim != 2 or data.dtype not in (np.dtype("float32"), np.dtype("float64")) or
+            window_size < 1 or not data.size or data.size * window_size ** 2 > 2 ** 20):
+        return None
+    before = window_size // 2
+    after = window_size - 1 - before
+    padded = np.pad(data.astype(float), ((before, after), (before, after)), mode="symmetric")
+    windows = sliding_window_view(padded, (window_size, window_size))
+    return windows.copy().reshape(*data.shape, window_size ** 2)
+
+
 def compute_tri(dem, window_size=7):
+    windows = _small_dem_windows(dem, window_size)
+    if windows is not None:
+        centre = windows[..., windows.shape[-1] // 2, None].copy()
+        np.subtract(windows, centre, out=windows)
+        np.square(windows, out=windows)
+        return np.sqrt(windows.mean(axis=-1)).astype(np.asarray(dem).dtype)
     from scipy.ndimage import generic_filter
     return generic_filter(dem, lambda values: np.sqrt(np.mean(
         (values - values[len(values) // 2])**2)), size=window_size)
@@ -120,6 +141,9 @@ def compute_std(dem, window_size=7):
 
 
 def compute_roughness(dem, window_size=7):
+    windows = _small_dem_windows(dem, window_size)
+    if windows is not None:
+        return (windows.max(axis=-1) - windows.min(axis=-1)).astype(np.asarray(dem).dtype)
     from scipy.ndimage import generic_filter
     return generic_filter(dem, lambda values: np.max(values) - np.min(values),
                           size=window_size)

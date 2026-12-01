@@ -46,6 +46,24 @@ A failed validation does not discard the diagnostic outputs, but the artifact
 is marked with `validation_passed=false`. The runtime class refuses to use such
 an artifact by default.
 
+## Bell 412 pilot in hosted Colab
+
+Open [the Colab notebook](openvins_munfrl_drift_colab.ipynb) in a hosted CPU
+runtime with Ubuntu 24.04. Copy only the `chance_constrained` folder into
+`MyDrive/dis-proj/scripts/pipeline/`. The default input is the message-compressed
+Bell412-1 bag produced by `vins_dataset_generation.ipynb` in
+`MyDrive/dis-proj/munfrl_filtered/bell412_dataset1_sample_openvins_message`.
+The notebook installs ROS 2 Jazzy, builds the pinned OpenVINS, exports the
+FRL pose reference, and replays the bag with four camera blackout intervals.
+
+The notebook saves the raw capture and model files under
+`MyDrive/dis-proj/munfrl_propagation/bell412-dataset1-pilot-v1/`. A complete
+capture can be reused after a Colab reset. Use a new output directory for a
+different replay schedule. The adapter derives reference horizontal velocity
+from FRL positions and uses the FRL orientation for yaw. The pilot divides
+the flight into disjoint chronological fit and validation intervals.
+`validation_dataset_overlap` identifies their shared source flight.
+
 ## Runtime query
 
 ```python

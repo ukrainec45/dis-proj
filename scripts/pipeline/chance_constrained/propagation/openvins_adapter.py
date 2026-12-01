@@ -108,6 +108,26 @@ def load_euroc_ground_truth(path, query_timestamps):
     return interpolated
 
 
+def load_munfrl_ground_truth(path):
+    """Read the metric FRL pose export and derive horizontal velocity."""
+    columns = _read_csv_columns(path, (
+        "timestamp_s", "x_m", "y_m", "qx", "qy", "qz", "qw", "orientation_valid",
+    ))
+    timestamps = columns["timestamp_s"]
+    if (len(timestamps) < 2 or not np.isfinite(timestamps).all()
+            or np.any(np.diff(timestamps) <= 0)):
+        raise ValueError("FRL reference timestamps must be finite and strictly increasing")
+    if not np.all(columns["orientation_valid"] == 1):
+        raise ValueError("FRL pose reference is required; position-only PPK/fix cannot provide yaw")
+    positions = np.column_stack([columns["x_m"], columns["y_m"]])
+    if not np.isfinite(positions).all():
+        raise ValueError("FRL reference positions must be finite")
+    rotations = _rotation_matrices(columns["qx"], columns["qy"], columns["qz"], columns["qw"])
+    yaw = np.unwrap(np.arctan2(rotations[:, 1, 0], rotations[:, 0, 0]))
+    velocity = np.gradient(positions, timestamps - timestamps[0], axis=0)
+    return timestamps, np.column_stack([positions, velocity, yaw])
+
+
 def load_diagnostics_csv(path, odometry_timestamps):
     raw = np.loadtxt(Path(path), delimiter=",", comments="#")
     if raw.ndim == 1:
@@ -157,8 +177,8 @@ def load_frame_schedule(path, odometry_timestamps):
     return available[previous], regimes[previous], timestamps
 
 
-def _post_initialization_coverage(odometry_timestamps, schedule_timestamps):
-    remaining_duration = float(schedule_timestamps[-1] - odometry_timestamps[0])
+def _post_initialization_coverage(odometry_timestamps, coverage_end):
+    remaining_duration = float(coverage_end - odometry_timestamps[0])
     if remaining_duration <= 0:
         raise ValueError("frame schedule does not extend beyond OpenVINS initialization")
     period = float(np.median(np.diff(odometry_timestamps)))
@@ -169,31 +189,60 @@ def _post_initialization_coverage(odometry_timestamps, schedule_timestamps):
 
 
 def convert_openvins_run(*, odometry_csv, diagnostics_csv, ground_truth_csv,
-                         frame_schedule_csv, output_path):
+                         frame_schedule_csv, output_path, reference_format="euroc",
+                         start_timestamp=None, end_timestamp=None):
     timestamps, estimated, covariance = load_odometry_csv(odometry_csv)
-    truth = load_euroc_ground_truth(ground_truth_csv, timestamps)
+    if reference_format not in {"euroc", "munfrl"}:
+        raise ValueError(f"unknown reference format: {reference_format}")
+    if any(value is not None and not np.isfinite(value)
+           for value in (start_timestamp, end_timestamp)):
+        raise ValueError("time bounds must be finite")
+
     accepted, tracked, processing = load_diagnostics_csv(diagnostics_csv, timestamps)
     available, regimes, schedule_timestamps = load_frame_schedule(
         frame_schedule_csv, timestamps)
+    start = 0 if start_timestamp is None else np.searchsorted(timestamps, start_timestamp)
+    stop = len(timestamps) if end_timestamp is None else np.searchsorted(timestamps, end_timestamp)
+    coverage_end = (schedule_timestamps[-1] if end_timestamp is None
+                    else min(schedule_timestamps[-1], end_timestamp))
+    if reference_format == "munfrl":
+        reference_time, reference_state = load_munfrl_ground_truth(ground_truth_csv)
+        start = max(start, np.searchsorted(timestamps, reference_time[0]))
+        stop = min(stop, np.searchsorted(timestamps, reference_time[-1], side="right"))
+        coverage_end = min(coverage_end, reference_time[-1])
+    selection = slice(start, stop)
+    selected = timestamps[selection]
+    if len(selected) < 2:
+        raise ValueError("selected interval has fewer than two synchronized odometry samples")
+    if reference_format == "munfrl":
+        truth = np.column_stack([np.interp(selected, reference_time, column)
+                                 for column in reference_state.T])
+        truth[:, 4] = (truth[:, 4] + np.pi) % (2 * np.pi) - np.pi
+    else:
+        truth = load_euroc_ground_truth(ground_truth_csv, selected)
+
     log = RunLog(
-        timestamp_s=timestamps,
-        estimated_state=estimated,
+        timestamp_s=selected,
+        estimated_state=estimated[selection],
         ground_truth_state=truth,
-        reported_covariance=covariance,
-        initialized=np.ones(len(timestamps), dtype=bool),
-        visual_update_accepted=accepted,
-        tracked_feature_count=tracked,
-        processing_time_ms=processing,
-        visual_regime=regimes,
-        forced_camera_available=available,
+        reported_covariance=covariance[selection],
+        initialized=np.ones(len(selected), dtype=bool),
+        visual_update_accepted=accepted[selection],
+        tracked_feature_count=tracked[selection],
+        processing_time_ms=processing[selection],
+        visual_regime=regimes[selection],
+        forced_camera_available=available[selection],
         post_initialization_coverage=_post_initialization_coverage(
-            timestamps, schedule_timestamps),
+            selected, coverage_end),
     )
     save_run_log(output_path, log)
     manifest_path = Path(output_path).with_suffix(".manifest.json")
     manifest = {
         "format_version": 1,
         "artifact": Path(output_path).name,
+        "reference_format": reference_format,
+        "requested_time_bounds_s": [start_timestamp, end_timestamp],
+        "actual_time_bounds_s": [float(selected[0]), float(selected[-1])],
         "source_fingerprints": {
             "odometry": source_fingerprint(odometry_csv),
             "diagnostics": source_fingerprint(diagnostics_csv),
@@ -206,12 +255,15 @@ def convert_openvins_run(*, odometry_csv, diagnostics_csv, ground_truth_csv,
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Convert one OpenVINS EuRoC replay to a standardized run log")
+    parser = argparse.ArgumentParser(description="Convert an OpenVINS replay to a standardized run log")
     parser.add_argument("--odometry", required=True)
     parser.add_argument("--diagnostics", required=True)
     parser.add_argument("--ground-truth", required=True)
+    parser.add_argument("--reference-format", choices=("euroc", "munfrl"), default="euroc")
     parser.add_argument("--frame-schedule", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--start-timestamp", type=float, help="Inclusive timestamp in seconds")
+    parser.add_argument("--end-timestamp", type=float, help="Exclusive timestamp in seconds")
     args = parser.parse_args(argv)
     log = convert_openvins_run(
         odometry_csv=args.odometry,
@@ -219,6 +271,9 @@ def main(argv=None):
         ground_truth_csv=args.ground_truth,
         frame_schedule_csv=args.frame_schedule,
         output_path=args.output,
+        reference_format=args.reference_format,
+        start_timestamp=args.start_timestamp,
+        end_timestamp=args.end_timestamp,
     )
     print(f"wrote {len(log.timestamp_s)} synchronized samples to {args.output}")
 

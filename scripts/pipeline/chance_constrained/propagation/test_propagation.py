@@ -3,6 +3,9 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -12,7 +15,7 @@ from .config import ModePolicy, PropagationBuildConfig, RunSpec, ValidationPolic
 from .contracts import PropagationMode, PropagationQuery
 from .fitting import fit_records
 from .model import InsOpenVinsPropagationModel
-from .openvins_adapter import ODOMETRY_FIELDS, load_odometry_csv
+from .openvins_adapter import ODOMETRY_FIELDS, load_munfrl_ground_truth, load_odometry_csv
 from .run_log import RunLog, load_run_log, save_run_log
 from .segments import SegmentRecord, classify_modes, extract_segments
 
@@ -129,6 +132,75 @@ def test_odometry_adapter_rotates_local_velocity_and_covariance(tmp_path):
     _, estimated, covariance = load_odometry_csv(path)
     np.testing.assert_allclose(estimated[:, 2:4], [[0, 1], [0, 1]], atol=1e-12)
     np.testing.assert_allclose(covariance[0, 2:4, 2:4], np.diag([1, 4]), atol=1e-12)
+
+
+def test_munfrl_pilot_builds_with_only_chance_constrained_uploaded(tmp_path):
+    bag = tmp_path / "bag"
+    bag.mkdir()
+    (bag / "metadata.yaml").write_text("fixture", encoding="utf-8")
+    replay = tmp_path / "capture"
+    (replay / "config").mkdir(parents=True)
+    (replay / "config" / "config_manifest.json").write_text(
+        '{"openvins_commit": "fixture"}', encoding="utf-8")
+    reference = tmp_path / "frl.csv"
+    timestamps = np.arange(1401) / 10
+    available = ~(((timestamps >= 15) & (timestamps < 55))
+                  | ((timestamps >= 85) & (timestamps < 125)))
+    drift = np.cumsum(np.where(available, .001, .02))
+    with (replay / "odometry.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=ODOMETRY_FIELDS)
+        writer.writeheader()
+        covariance_fields = dict.fromkeys(ODOMETRY_FIELDS[11:], 0.0)
+        for time, offset in zip(timestamps, drift):
+            writer.writerow(dict(timestamp_s=time, px_m=2 * time + offset, py_m=0, pz_m=0,
+                                 qx=0, qy=0, qz=0, qw=1, vx_mps=2, vy_mps=0, vz_mps=0,
+                                 **covariance_fields))
+    with reference.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("timestamp_s", "x_m", "y_m", "qx", "qy", "qz", "qw", "orientation_valid"))
+        for time in timestamps[10:-10:2]:
+            writer.writerow((time, 100 + 2 * time, 3, 0, 0, 0, 1, 1))
+    with (replay / "frame_schedule.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("timestamp_s", "camera_available", "visual_regime"))
+        for time, on in zip(timestamps, available):
+            writer.writerow((time, int(on), "nominal_15hz" if on else "blackout"))
+    diagnostics = np.zeros((len(timestamps), 9))
+    diagnostics[:, 0] = timestamps
+    diagnostics[:, -1] = available
+    np.savetxt(replay / "diagnostics.csv", diagnostics, delimiter=",")
+
+    output = tmp_path / "pilot"
+    upload_root = tmp_path / "drive"
+    shutil.copytree(
+        Path(__file__).resolve().parents[1],
+        upload_root / "scripts" / "pipeline" / "chance_constrained",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    result = subprocess.run([
+        sys.executable, "-E", "-m",
+        "scripts.pipeline.chance_constrained.propagation.build_munfrl_pilot",
+        "--bag", str(bag), "--reference", str(reference), "--replay-dir", str(replay),
+        "--output-dir", str(output),
+    ], cwd=upload_root, check=True, capture_output=True, text=True)
+    summary = json.loads(result.stdout)
+    fit = load_run_log(output / "run_logs" / "bell412_fit.npz")
+    validation = load_run_log(output / "run_logs" / "bell412_validation.npz")
+    assert fit.timestamp_s[0] == 1
+    assert fit.timestamp_s[-1] < 70 == validation.timestamp_s[0]
+    assert validation.timestamp_s[-1] == 139
+    np.testing.assert_allclose(fit.ground_truth_state[:, 2], 2)
+    assert summary["validation"]["quality_checks"]["passed"]
+    assert len(summary["validation_dataset_overlap"]) == 1
+    assert (output / "ins_openvins_model.npz").is_file()
+
+
+def test_munfrl_reference_requires_orientation(tmp_path):
+    path = tmp_path / "position_only.csv"
+    path.write_text("timestamp_s,x_m,y_m,qx,qy,qz,qw,orientation_valid\n"
+                    "10,0,0,0,0,0,1,0\n11,1,0,0,0,0,1,0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="position-only"):
+        load_munfrl_ground_truth(path)
 
 
 def test_fitted_model_propagates_incoming_covariance(tmp_path):

@@ -109,7 +109,7 @@ def validate_model_arrays(arrays):
     if not bool(np.asarray(arrays["baseline_only"]).item()):
         raise ValueError("EuRoC INS/OpenVINS artifact must be marked as baseline-only")
     if bool(np.asarray(arrays["target_platform_calibrated"]).item()):
-        raise ValueError("EuRoC baseline cannot be marked as target-platform calibrated")
+        raise ValueError("Propagation baseline cannot be marked as target-platform calibrated")
     if durations.ndim != 1 or not len(durations) or np.any(np.diff(durations) <= 0):
         raise ValueError("duration_bins_s must be finite and strictly increasing")
     shape = (len(regimes), len(modes), len(durations))

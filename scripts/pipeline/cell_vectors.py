@@ -7,7 +7,7 @@ from .utils.terrain import (as_dem_patch as _as_dem_patch,
                             patch_centre_height as _patch_centre_height)
 
 
-def build_cell_vectors(extent, grid_rows, grid_cols, dem_grid, phi_vis, phi_ter,
+def build_cell_vectors(extent, grid_rows, grid_cols, dem_grid, phi_vis,
                        visibility_planner, u_wind, v_wind, nfz_gdf=None):
     """Build the structured planner-cell vectors from the notebook."""
     from shapely.geometry import box
@@ -15,7 +15,7 @@ def build_cell_vectors(extent, grid_rows, grid_cols, dem_grid, phi_vis, phi_ter,
     xmin, xmax, ymin, ymax = extent
     dtype = np.dtype([( "r", np.int32), ("c", np.int32), ("x", np.float64), ("y", np.float64),
                       ("z_dem_center", np.float64), ("z_dem_max", np.float64),
-                      ("phi_vis", np.float64), ("phi_ter", np.float64),
+                      ("phi_vis", np.float64),
                       ("phi_vsb", np.float64), ("u_wind", np.float64), ("v_wind", np.float64),
                       ("in_nfz", bool)])
     cells = np.empty(grid_rows * grid_cols, dtype=dtype)
@@ -34,7 +34,7 @@ def build_cell_vectors(extent, grid_rows, grid_cols, dem_grid, phi_vis, phi_ter,
             finite_dem = dem_patch[np.isfinite(dem_patch)]
             cells[index] = (row, col, x, y, _patch_centre_height(dem_patch),
                             float(np.max(finite_dem)) if finite_dem.size else np.nan,
-                            float(phi_vis[row, col]), float(phi_ter[row, col]), float(visibility_planner[row, col]),
+                            float(phi_vis[row, col]), float(visibility_planner[row, col]),
                             float(u_wind[row, col]), float(v_wind[row, col]), in_nfz)
             index += 1
     return cells
@@ -139,7 +139,7 @@ def to_planner_layers(cells, rows, cols):
                if "z_dem_max" in shaped.dtype.names else shaped[centre_field].astype(float))
     return {"dem": shaped[centre_field].astype(float),
             "dem_max": maximum,
-            "nav_density": np.maximum(shaped["phi_vis"], shaped["phi_ter"]).astype(float),
+            "nav_density": shaped["phi_vis"].astype(float),
             "visibility": shaped["phi_vsb"].astype(float),
             "wind_field": np.dstack((shaped["u_wind"], shaped["v_wind"])),
             "occupancy": shaped["in_nfz"].astype(bool)}

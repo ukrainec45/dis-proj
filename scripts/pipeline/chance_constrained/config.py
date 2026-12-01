@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pyproj import CRS
 
 
 SCHEMA_VERSION = 1
@@ -130,6 +129,8 @@ def load_config(path):
     sources = _resolve_source_paths(_mapping(raw, "sources"), config_path)
     grid_raw = _mapping(raw, "grid")
     target_crs = str(grid_raw.get("target_crs", "EPSG:32635"))
+    from pyproj import CRS
+
     crs = CRS.from_user_input(target_crs)
     if not crs.is_projected or any(axis.unit_name.lower() not in {"metre", "meter"}
                                    for axis in crs.axis_info[:2]):

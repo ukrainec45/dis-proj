@@ -10,7 +10,8 @@ selects one path with TOPSIS. The map NPZ must contain layers compatible with
 :class:`CostMap` (keys ``dem``, ``nav_density``, ``visibility``, ``wind_field``,
 ``occupancy`` and optional ``dem_max``, ``edge_terrain_excess_m``,
 ``resolution_m``, ``start``, ``goal``, ``v_air``,
-``v_max``).  Constraint fields such as ``z_max_m``, battery parameters, and
+``v_max``).  When present, the visual_richness layer takes precedence over nav_density.
+Constraint fields such as ``z_max_m``, battery parameters, and
 ``landing_sites`` are also accepted when present.
 """
 
@@ -45,7 +46,9 @@ def _parse_cell(text):
 def load_npz(path, start=None, goal=None):
     data = np.load(path, allow_pickle=True)
     kwargs = {key: data[key] for key in
-              ("dem", "nav_density", "visibility", "wind_field", "occupancy")}
+              ("dem", "visibility", "wind_field", "occupancy")}
+    # Older image-backed maps stored the mixed score alongside this visual layer.
+    kwargs["nav_density"] = data["visual_richness" if "visual_richness" in data else "nav_density"]
     for key in ("dem_max", "edge_terrain_excess_m"):
         if key in data:
             kwargs[key] = data[key]

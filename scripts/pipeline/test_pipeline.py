@@ -127,7 +127,7 @@ def test_wind_helpers_and_layer_conversion():
              ("phi_vsb", float), ("u_wind", float), ("v_wind", float), ("in_nfz", bool)]
     cells = np.array([(10, .2, .5, .8, 1, 2, False), (20, .9, .1, .7, 3, 4, True)], dtype=dtype)
     layers = to_planner_layers(cells, 1, 2)
-    assert np.array_equal(layers["nav_density"], [[.5, .9]])
+    assert np.array_equal(layers["nav_density"], [[.2, .9]])
     assert layers["occupancy"].tolist() == [[False, True]]
     assert layers["wind_field"].shape == (1, 2, 2)
 
@@ -137,7 +137,7 @@ def test_dem_layers_use_cell_centre_and_preserve_cell_maximum():
                       [3.0, 4.0, 5.0],
                       [6.0, 7.0, 8.0]])[:, :, None]
     cells = build_cell_vectors((0.0, 1.0, 0.0, 1.0), 1, 1, [[patch]],
-                               np.ones((1, 1)), np.ones((1, 1)),
+                               np.ones((1, 1)),
                                np.ones((1, 1)), np.zeros((1, 1)),
                                np.zeros((1, 1)))
     layers = to_planner_layers(cells, 1, 1)
@@ -208,7 +208,7 @@ def test_nfz_intersection_blocks_a_cell_touched_at_its_boundary():
 
     patches = [[np.zeros((2, 2, 1)), np.zeros((2, 2, 1))]]
     cells = build_cell_vectors((0.0, 2.0, 0.0, 1.0), 1, 2, patches,
-                               np.ones((1, 2)), np.ones((1, 2)),
+                               np.ones((1, 2)),
                                np.ones((1, 2)), np.zeros((1, 2)),
                                np.zeros((1, 2)), BoundaryNfz())
     assert cells[0]["in_nfz"] and cells[1]["in_nfz"]

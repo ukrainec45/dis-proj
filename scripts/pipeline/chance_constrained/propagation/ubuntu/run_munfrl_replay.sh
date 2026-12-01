@@ -15,6 +15,11 @@ run_id=$5
 stride=$6
 base_regime=$7
 blackout_json=$8
+ros_python=${OPENVINS_ROS_PYTHON:-python3}
+ros_cli=(ros2)
+if [[ -n "${OPENVINS_ROS_PYTHON:-}" ]]; then
+  ros_cli=("$ros_python" "$(command -v ros2)")
+fi
 run_output="$output_root/raw/$run_id"
 config_output="$run_output/config"
 
@@ -26,10 +31,10 @@ mkdir -p "$run_output"
 export ROS_LOG_DIR="$run_output/ros_log"
 mkdir -p "$ROS_LOG_DIR"
 
-starts=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["starts"]))' "$blackout_json")
-durations=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["durations"]))' "$blackout_json")
+starts=$("$ros_python" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["starts"]))' "$blackout_json")
+durations=$("$ros_python" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["durations"]))' "$blackout_json")
 
-python3 "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/prepare_munfrl_config.py" \
+"$ros_python" "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/prepare_munfrl_config.py" \
   --openvins-root "$openvins_root" \
   --config-output "$config_output" \
   --run-output "$run_output"
@@ -37,17 +42,41 @@ python3 "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/prepare_mu
 filter_pid=""
 recorder_pid=""
 openvins_pid=""
+player_pid=""
+progress_pid=""
 cleanup() {
-  for pid in "$openvins_pid" "$recorder_pid" "$filter_pid"; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill -INT "$pid" 2>/dev/null || true
-    fi
+  local signal pid attempt alive
+  local groups=("$player_pid" "$openvins_pid" "$recorder_pid" "$filter_pid")
+  if [[ -n "$progress_pid" ]]; then
+    kill -TERM "$progress_pid" 2>/dev/null || true
+  fi
+  for signal in INT TERM KILL; do
+    for pid in "${groups[@]}"; do
+      if [[ -n "$pid" ]]; then
+        kill -s "$signal" -- "-$pid" 2>/dev/null || true
+      fi
+    done
+    for attempt in {1..5}; do
+      alive=false
+      for pid in "${groups[@]}"; do
+        if [[ -n "$pid" ]] && kill -0 -- "-$pid" 2>/dev/null; then
+          alive=true
+        fi
+      done
+      if [[ "$alive" == false ]]; then
+        return 0
+      fi
+      sleep 1
+    done
+    echo "ROS processes still active after SIG$signal" >&2
   done
-  wait 2>/dev/null || true
+  return 1
 }
-trap cleanup EXIT INT TERM
+trap 'cleanup || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-python3 "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/compressed_frame_filter_node.py" \
+setsid "$ros_python" "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/compressed_frame_filter_node.py" \
   --ros-args \
   -r input:=/camera/image_mono_compressed/compressed \
   -r output:=/openvins/cam0_filtered \
@@ -59,14 +88,14 @@ python3 "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/compressed
   >"$run_output/frame_filter.log" 2>&1 &
 filter_pid=$!
 
-python3 "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/odometry_recorder_node.py" \
+setsid "$ros_python" "$repo/scripts/pipeline/chance_constrained/propagation/ubuntu/odometry_recorder_node.py" \
   --ros-args \
   -r input:=/ov_msckf/odomimu \
   -p output_csv:="$run_output/odometry.csv" \
   >"$run_output/odometry_recorder.log" 2>&1 &
 recorder_pid=$!
 
-ros2 launch ov_msckf subscribe.launch.py \
+setsid "${ros_cli[@]}" launch ov_msckf subscribe.launch.py \
   config_path:="$config_output/estimator_config.yaml" \
   use_stereo:=false max_cameras:=1 save_total_state:=false rviz_enable:=false \
   >"$run_output/openvins.log" 2>&1 &
@@ -74,7 +103,7 @@ openvins_pid=$!
 
 sleep 3
 play_args=(
-  ros2 bag play "$bag"
+  "${ros_cli[@]}" bag play "$bag"
   --rate "${BAG_PLAY_RATE:-1.0}"
   --topics
   /imu/data
@@ -83,7 +112,30 @@ play_args=(
 if [[ -n "${BAG_PLAY_DURATION_S:-}" ]]; then
   play_args+=(--playback-duration "$BAG_PLAY_DURATION_S")
 fi
-"${play_args[@]}"
+echo "Playing Bell 412 at ${BAG_PLAY_RATE:-1.0}x"
+if [[ -n "${BAG_PLAY_TIMEOUT_S:-}" ]]; then
+  play_args=(timeout --foreground --kill-after=10s "$BAG_PLAY_TIMEOUT_S" "${play_args[@]}")
+fi
+setsid "${play_args[@]}" &
+player_pid=$!
+(
+  while kill -0 "$player_pid" 2>/dev/null; do
+    sleep 30
+    if ! kill -0 "$player_pid" 2>/dev/null; then
+      break
+    fi
+    latest=$(tail -n 1 "$run_output/frame_schedule.csv" 2>/dev/null | cut -d, -f2 || true)
+    echo "Playback active. Last camera timestamp: ${latest:-no frame yet} s from first frame"
+  done
+) &
+progress_pid=$!
+if wait "$player_pid"; then
+  echo "Playback finished. Stopping ROS processes."
+else
+  status=$?
+  echo "Bag playback exited with code $status." >&2
+  exit "$status"
+fi
 sleep 2
 cleanup
 trap - EXIT INT TERM

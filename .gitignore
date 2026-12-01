@@ -1,6 +1,16 @@
 ~$.*
 *.pyc
 .venv/
+# Local credentials
+client_secret_*.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+rclone.conf
 .openvins_ws/
 /log/
 __pycache__/
@@ -13,8 +23,18 @@ __pycache__/
 
 # Local test artifacts and caches
 .pytest_cache/
+.ipynb_checkpoints/
 /misc/pytest*/
 /results/visibility_setup_pytest/
+/results/route_planning_*tests_*/
+
+# Local route-planning and propagation runs
+/results/agro-full-*/
+/results/pyatka-*/
+/results/pyatka-*-config-*.json
+/scripts/pipeline/chance_constrained/propagation/results/
+*.log
+*.tmp
 
 # Local notebook recovery backups
 /misc/notebook_evidence/

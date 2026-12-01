@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from scripts.pipeline.utils.flight import edge_travel_time_s
+from scripts.planning_core.layers import sample_layer
 
 # 8-connected grid neighbourhood (dx, dy).
 NEIGHBOR_OFFSETS = [
@@ -36,7 +37,7 @@ class CostMap:
     """
 
     dem: np.ndarray          # [H, W] DEM elevation at planner-cell centres (m)
-    nav_density: np.ndarray  # [H, W] in [0, 1] = max(visual, rugosity)
+    nav_density: np.ndarray  # Visual localization richness in [0, 1], shape [H, W].
     visibility: np.ndarray   # [H, W] in [0, 1] (1 = full visibility)
     wind_field: np.ndarray   # [H, W, 2] [u_east, u_north] at cruise altitude
     occupancy: np.ndarray    # [H, W] bool, True = hard blocked cell
@@ -152,16 +153,6 @@ class CostMap:
         if not np.isfinite(excess):
             return -np.inf
         return self.cruise_altitude_agl_m - excess
-
-
-def sample_layer(layer, start, end, n=5):
-    """Average layer values along the edge at n evenly spaced sample points."""
-    values = []
-    for t in np.linspace(0.0, 1.0, n):
-        x = int(start[0] + t * (end[0] - start[0]))
-        y = int(start[1] + t * (end[1] - start[1]))
-        values.append(layer[y, x])
-    return float(np.mean(values))
 
 
 def sample_wind(wind_field, start, end):

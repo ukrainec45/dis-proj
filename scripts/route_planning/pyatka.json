@@ -1,0 +1,44 @@
+{
+  "scene": "results/chance_constrained/pyatka/scene_edges.npz",
+  "segments": "scripts/pipeline/chance_constrained/propagation/results/bell412-dataset1-nominal-v1/model/segments.csv",
+  "frozen_run": "scripts/correction_models/results/models-v3-cusolver/frozen_run.json",
+  "models": [
+    "forest_geometry_no_visibility",
+    "forest_geometry"
+  ],
+  "graphs": {
+    "small": {
+      "crop": [
+        20,
+        28,
+        5,
+        13
+      ],
+      "start": [
+        21,
+        7
+      ],
+      "goal_cell": [
+        27,
+        12
+      ]
+    },
+    "full": {}
+  },
+  "wind": "nominal",
+  "altitude": 60,
+  "airspeed": 10,
+  "corridor_m": 50,
+  "threshold": 0.9,
+  "search_seconds": 300,
+  "search_count": 512,
+  "validation_count": 4096,
+  "search_seed": 42,
+  "validation_seed": 2026,
+  "simulation": {
+    "period": 10,
+    "step": 2,
+    "response_s": 2,
+    "max_trim_mps": 2
+  }
+}
