@@ -22,10 +22,12 @@ def extract_features(query: CorrectionQuery, reference, *, geometry_only=False):
     are adapted in planning.py. Fixed 256px sampling bounds CPU/memory use.
     """
     from pyproj import CRS
-    if hasattr(reference, 'crs'):
-        if query.crs == 'LOCAL_ENU' or CRS.from_user_input(query.crs) != CRS.from_user_input(reference.crs):
-            raise ValueError('query_map_crs_mismatch')
-    elif query.crs != 'LOCAL_ENU':
+    reference_crs = getattr(reference, 'crs', 'LOCAL_ENU')
+    if 'LOCAL_ENU' in (query.crs, reference_crs):
+        same_crs = query.crs == reference_crs
+    else:
+        same_crs = CRS.from_user_input(query.crs) == CRS.from_user_input(reference_crs)
+    if not same_crs:
         raise ValueError('query_map_crs_mismatch')
     if query.scenario not in CONDITIONS:
         raise ValueError('unsupported_scenario')

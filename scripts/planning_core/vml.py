@@ -69,15 +69,18 @@ class CorrectionMap:
 
 
 class ForestCorrection:
-    def __init__(self, correction_map, frozen_run, name, altitude):
+    def __init__(self, correction_map, frozen_run, name, altitude, *, camera=None,
+                 absolute_altitude=False, sigma_floor=None):
         self.map = correction_map
         root = frozen_run.parent
         manifest = load_verified(frozen_run)
         model = FrozenModel.load(root / "models" / f"{name}.json")
         if model.model_id != manifest["model_ids"][name] or model.artifact["embedding_dim"]:
-            raise ValueError("expected the frozen geometry forest and its original model ID")
+            raise ValueError("expected a frozen non-embedding forest and its original model ID")
         self.model_id = model.model_id
         self.altitude = altitude
+        self.absolute_altitude = absolute_altitude
+        self.sigma_floor = sigma_floor
         self.predictor = Predictor(model, self.map.reference, calibrated=True,
                                    experimental_transfer_map_ids=[self.map.reference.map_id])
         features = model.artifact["features"]
@@ -87,8 +90,13 @@ class ForestCorrection:
         h, w = self.shape
         focal = w / (2 * np.tan(np.deg2rad(74 / 2)))
         self.intrinsics = np.array([[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]])
+        self.orientation = None
+        if camera is not None:
+            self.shape, self.intrinsics, self.orientation = camera
 
     def __call__(self, nominal, direction, sigma):
+        if self.sigma_floor is not None:
+            sigma = max(self.sigma_floor, sigma)
         if not self.sigma_limits[0] <= sigma <= self.sigma_limits[1]:
             return "outside_training_sigma"
         return self._lookup(tuple(nominal), tuple(direction), sigma)
@@ -100,8 +108,10 @@ class ForestCorrection:
         down = np.array([0.0, 0.0, -1.0])
         c, s = np.cos(np.deg2rad(5)), np.sin(np.deg2rad(5))
         orientation = np.column_stack([right, -c * forward + s * down, s * forward + c * down])
+        if self.orientation is not None:
+            orientation = self.orientation
         try:
-            z = self.map.reference.plane_at(nominal) + self.altitude
+            z = self.altitude if self.absolute_altitude else self.map.reference.plane_at(nominal) + self.altitude
             query = CorrectionQuery(
                 position=[*nominal, z], crs=self.map.crs, camera_to_enu=orientation,
                 K=self.intrinsics, dist=np.zeros(5), image_shape=self.shape,
