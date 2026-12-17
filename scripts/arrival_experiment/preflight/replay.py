@@ -12,9 +12,10 @@ from ..gazebo import MODES, open_gazebo
 from ..planning import read_json, save_json
 from ..scene import RendererStartupError, SENSOR_TILT_DEG
 from .colab_setup import gazebo_python
+from .smoke import SmokeRenderer
 
 
-def read_case(bundle, site, method):
+def read_case(bundle, site, method, *, smoke=False):
     paths = [bundle / group / "manifest.json" for group in ("inputs", "results", "code")]
     manifests = [read_json(path) for path in paths]
     if any(manifest != manifests[0] for manifest in manifests[1:]):
@@ -22,11 +23,13 @@ def read_case(bundle, site, method):
     if not manifests[0]["sites"][site]["gazebo"]:
         raise ValueError(f"{site} contains planning results only")
     results = bundle / "results" / site
-    world_dir = results / "gazebo"
+    world_dir = bundle / "smoke_worlds" / site if smoke else results / "gazebo"
     case = read_json(results / f"{method}.json")
     if case["route"] is None:
         raise ValueError(f"No route was saved for {site}/{method} ({case['origin']})")
     metadata = read_json(world_dir / "world.json")
+    if smoke and metadata.get("smoke_condition") not in ("dense_smoke", "clear_control"):
+        raise ValueError(f"No smoke scenario metadata for {site}")
     for name in (metadata["world"], *metadata["assets"]):
         if Path(name).name != name or not (world_dir / name).is_file():
             raise ValueError(f"Missing or invalid world asset {name}")
@@ -57,6 +60,9 @@ def renderer_for(world, output, route, metadata, *, preview):
                 errors.append(str(error))
         else:
             raise RendererStartupError("\n".join(errors))
+        if "smoke" in metadata:
+            settings = metadata["smoke"]
+            renderer = SmokeRenderer(renderer, world.parent / settings["asset"], settings)
         yield renderer, mode
 
 
@@ -75,6 +81,8 @@ def preview_route(renderer, route, metadata, output, mode):
         previews[name] = dict(time_s=float(time), xy_m=position, depth_coverage=float(valid.mean()),
                               rgb_contrast=contrast)
     probe = dict(graphics_mode=mode, samples=previews)
+    if "smoke_condition" in metadata:
+        probe["smoke_condition"] = metadata["smoke_condition"]
     save_json(output / "probe.json", probe)
     if any(sample["depth_coverage"] == 0 for sample in previews.values()):
         raise ValueError("Gazebo returned no valid depth at one or more checkpoints")
@@ -113,6 +121,12 @@ def sensor_trial(bundle, site, case, route, metadata, renderer, output, args):
 
     manifest = dict(reference=identity, route=route, localizer=backend.identity,
                     openvins=file_hash(args.openvins), openvins_feature_depth_m=metadata["depth_far_m"])
+    if args.smoke:
+        manifest["smoke_condition"] = metadata["smoke_condition"]
+        if "smoke" in metadata:
+            settings = metadata["smoke"]
+            manifest["smoke"] = dict(settings, sha256=file_hash(bundle / "smoke_worlds" / site /
+                                                                 settings["asset"]))
     path = output / "sensor.json"
     if path.is_file() and read_json(path) != manifest:
         raise ValueError("Sensor inputs changed. Use a new output directory.")
@@ -134,8 +148,9 @@ def main():
     parser.add_argument("--openvins", type=Path)
     parser.add_argument("--anyvisloc", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--smoke", action="store_true", help="Use the regenerated smoke world bundle")
     args = parser.parse_args()
-    case, route, metadata, world = read_case(args.bundle, args.site, args.method)
+    case, route, metadata, world = read_case(args.bundle, args.site, args.method, smoke=args.smoke)
     os.environ["ARRIVAL_GAZEBO_PYTHON"] = gazebo_python()
     args.output.mkdir(parents=True, exist_ok=True)
     with renderer_for(world, args.output, route, metadata, preview=not args.trials) as (renderer, mode):

@@ -13,7 +13,31 @@ from ..planning import save_json
 from . import world as preflight_world
 from . import colab_setup
 from .replay import read_case
+from .smoke import SmokeRenderer
 from .__main__ import METHODS, check_site_update, export_code, write_campaign_report
+
+
+def test_smoke_attenuates_rgb_along_camera_rays_and_preserves_depth(tmp_path):
+    class Camera:
+        width, height = 32, 32
+        K = np.array([[32., 0., 15.5], [0., 32., 15.5], [0., 0., 1.]])
+        camera_to_enu = np.diag([1., -1., -1.])
+
+        def capture(self, pose):
+            return np.full((32, 32, 3), 240, np.uint8), np.full((32, 32), 20., np.float32)
+
+    field = tmp_path / "smoke.npz"
+    transform = Affine.translation(-32., 32.) * Affine.scale(1., -1.)
+    np.savez_compressed(field, ceiling_m=np.full((64, 64), 50., np.float32),
+                        transform=tuple(transform)[:6])
+    camera = Camera()
+    renderer = SmokeRenderer(camera, field, dict(extinction_m_inv=.15, ray_step_m=2.,
+                                                  airlight_rgb=[118, 118, 118]))
+    outside, depth = renderer.capture((100., 0., 20.))
+    inside, same_depth = renderer.capture(np.array([0., 0., 20.], dtype=np.float64))
+    assert np.all(outside == 240)
+    assert inside[16, 16, 0] < 130
+    assert np.array_equal(depth, same_depth)
 
 
 def test_preflight_world_and_rejected_route_relocate(tmp_path, monkeypatch):

@@ -258,6 +258,7 @@ def plot_distances(directory, rows):
 def export_code(directory):
     entry = ("scripts.arrival_experiment.preflight.replay",
              "scripts.arrival_experiment.preflight.colab_setup",
+             "scripts.arrival_experiment.preflight.smoke_worlds",
              "scripts.arrival_experiment.gazebo_transport",
              "scripts.visibility_localization.colab")
     notebooks = (Path(__file__).with_name("preflight_colab.ipynb"),)

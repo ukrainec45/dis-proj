@@ -29,6 +29,20 @@ Google Drive. Відкрийте `code/preflight_colab.ipynb` і вкажіть 
 реалізацій до 100. Світи Gazebo є для Agro, Berezivka, Pulyny й Pyatka.
 Для Житомира пакет містить результати планування на Sentinel‑2.
 
+## Сценарій густого диму
+
+Згенеруйте окремий пакет світів із зон `low_visibility.geojson` у збереженій кампанії.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.arrival_experiment.preflight.smoke_worlds 'results\preflight-5m'
+```
+
+Розпакуйте `smoke_worlds.zip` поруч із каталогами `code`, `inputs` і `results` на Drive.
+У ноутбуці встановіть `SMOKE = True`. Gazebo віддає RGB і глибину, а сенсорний
+цикл застосовує оптичне ослаблення до RGB перед OpenVINS і локалізацією за картою.
+У папці `smoke_worlds/previews` є оглядові карти та контрольні кадри з DEM і ортофото.
+Berezivka є контрольною сценою без полігонів диму.
+
 ## Gazebo Sim у Colab
 
 Завантажте [ноутбук Gazebo](gazebo_arrival_colab.ipynb) і окрему папку
