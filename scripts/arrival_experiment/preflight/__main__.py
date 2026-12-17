@@ -261,7 +261,7 @@ def export_code(directory):
              "scripts.arrival_experiment.preflight.smoke_worlds",
              "scripts.arrival_experiment.gazebo_transport",
              "scripts.visibility_localization.colab")
-    notebooks = (Path(__file__).with_name("preflight_colab.ipynb"),)
+    notebooks = sorted(Path(__file__).parent.glob("preflight_*.ipynb"))
     for path in (*local_sources(entry), ROOT / "requirements.txt", *notebooks):
         relative = (Path(path.name) if path.suffix == ".ipynb" else path.relative_to(ROOT))
         target = directory / relative

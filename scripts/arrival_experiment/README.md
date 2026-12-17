@@ -43,6 +43,20 @@ Google Drive. Відкрийте `code/preflight_colab.ipynb` і вкажіть 
 У папці `smoke_worlds/previews` є оглядові карти та контрольні кадри з DEM і ортофото.
 Berezivka є контрольною сценою без полігонів диму.
 
+## Відтворення в Kaggle
+
+Імпортуйте [preflight_kaggle.ipynb](preflight/preflight_kaggle.ipynb) як Kaggle
+Notebook. Створіть приватний Dataset із файлами `code.zip`, `inputs.zip`
+і `results.zip` однієї кампанії. Для режиму диму додайте `smoke_worlds.zip`.
+Під’єднайте Dataset через **Add Input** і ввімкніть **Internet** для встановлення
+залежностей. Ноутбук шукає архіви або розпаковані каталоги в `/kaggle/input`.
+Якщо під’єднано кілька кампаній, вкажіть потрібну папку в `INPUT_DIR`.
+
+Виберіть ділянку й метод. Для перевірки камери залиште `TRIALS = 0`.
+Для сенсорного польоту виберіть GPU й задайте `TRIALS = 1`. За потреби
+ввімкніть `SMOKE`. Результати та журнали з’являться в
+`/kaggle/working/preflight`.
+
 ## Gazebo Sim у Colab
 
 Завантажте [ноутбук Gazebo](gazebo_arrival_colab.ipynb) і окрему папку
