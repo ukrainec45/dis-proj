@@ -128,6 +128,32 @@ def test_both_radii_keep_aborts_in_denominator():
     assert not five["threshold_confirmed"] and ten["threshold_confirmed"]
 
 
+@pytest.mark.parametrize(("depth", "state_valid", "reason", "frames"), [
+    (20., True, "msckf_update_timeout", 51),
+    (np.nan, True, "no_valid_depth", 1),
+    (20., False, "invalid_openvins_state", 1),
+])
+def test_sensor_abort_reports_reason_and_preserves_actual_camera_frames(tmp_path, depth, state_valid, reason, frames):
+    route = dict(xy=[[0., 0.], [60., 0.]], durations_s=[6.], task="test",
+                 period_s=10, sigma_by_event_m={})
+
+    class Sensors:
+        def capture(self, xyz):
+            return np.full((4, 4, 3), 30, np.uint8), np.full((4, 4), depth)
+
+        def estimate(self, time, rgb, imu):
+            return (np.array([0., 0., 25.]), scene.NADIR, 0) if state_valid else None
+
+    channels = Sensors()
+    result = sensor.simulate_flight(route, 25., 1, channels, channels, None, frame_prefix=tmp_path / "001")
+    assert result["status"] == "navigation_lost"
+    assert result["loss_reason"] == reason
+    assert result["camera_frames"] == frames
+    assert result["arrival_by_radius"]["5"] is False
+    assert (tmp_path / "001_start_rgb.png").is_file()
+    assert (tmp_path / "001_last_rgb.png").is_file()
+
+
 def test_planning_matrix_deduplicates_and_report_writes_three_figures(tmp_path, monkeypatch):
     ref_path = tmp_path / "scene/reference.json"
     scene.build_reference(FlatRenderer(), ref_path.parent, center=(0, 0), altitude=54,

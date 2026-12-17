@@ -64,10 +64,13 @@ class OpenVins:
 
 
 @contextmanager
-def open_vins(executable, log, start, renderer):
+def open_vins(executable, log, start, renderer, *, feature_max_depth_m=None):
+    env = os.environ.copy()
+    if feature_max_depth_m is not None:
+        env["ARRIVAL_VIO_FEATURE_DEPTH_M"] = str(feature_max_depth_m)
     with log.open("wb") as errors:
         process = subprocess.Popen([str(executable.resolve(strict=True))], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=errors)
+                                   stdout=subprocess.PIPE, stderr=errors, env=env)
         try:
             yield OpenVins(process, start, renderer.K, (renderer.height, renderer.width),
                            getattr(renderer, "camera_to_enu", SENSOR_CAMERA_TO_ENU))
@@ -91,7 +94,8 @@ def open_vins(executable, log, start, renderer):
             process.stdout.close()
 
 
-def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_limit=99.5):
+def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_limit=99.5,
+                    frame_prefix=None):
     """Kinematic plant with bounded horizontal acceleration and level attitude."""
     start_wall = monotonic()
     path = np.asarray(route["xy"], dtype=float)
@@ -113,6 +117,7 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_li
     last_visual_update = 0
     visual_frames = 0
     status = "completed"
+    loss_reason = None
     period_frames = round(route["period_s"] * CAMERA_HZ)
     frames = math.ceil(breaks[-1] * CAMERA_HZ)
     for frame in range(1, frames + 1):
@@ -140,11 +145,14 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_li
             raise RuntimeError("Discontinuity in the simulated IMU clock")
         previous_imu = imu[-1, 0]
         rgb, depth = renderer.capture(position)
+        if frame == 1 and frame_prefix is not None:
+            save_sensor_frame(frame_prefix, "start", rgb)
         track.append(position.copy())
         state = vins.estimate(1 + frame/CAMERA_HZ, rgb, imu)
         valid_depth = np.isfinite(depth) & (depth > .01) & (depth < depth_limit)
         if state is None or not valid_depth.any():
             status = "navigation_lost"
+            loss_reason = "invalid_openvins_state" if state is None else "no_valid_depth"
             break
         vio, rotation, features = state
         if features:
@@ -152,6 +160,7 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_li
             visual_frames += 1
         if frame - last_visual_update > 5 * CAMERA_HZ:
             status = "navigation_lost"
+            loss_reason = "msckf_update_timeout"
             break
         estimate = vio + np.r_[offset, 0.]
         if frame % period_frames == 0 and frame / CAMERA_HZ <= breaks[-1] + 1e-9:
@@ -168,10 +177,14 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_li
                 estimate[:2] = np.asarray(fix["pred_xyz_enu"])[:2]
                 offset = estimate[:2] - vio[:2]
 
+    if frame_prefix is not None and len(track) > 1:
+        save_sensor_frame(frame_prefix, "last", rgb)
     samples = np.asarray(track)
     max_deviation = float(np.max(distance(points(samples[:, :2]), LineString(path))))
     final_distance = float(np.linalg.norm(position[:2]-path[-1])) if status == "completed" else None
     return dict(trial=trial, condition_seed=seed, status=status, terminal_distance_m=final_distance,
+                loss_reason=loss_reason, last_msckf_update_s=last_visual_update / CAMERA_HZ if visual_frames else None,
+                last_frame_valid_depth_fraction=float(valid_depth.mean()) if len(track) > 1 else None,
                 arrival_by_radius={str(r): final_distance is not None and final_distance <= r for r in (5, 10)},
                 maximum_deviation_m=max_deviation, wall_seconds=monotonic()-start_wall,
                 flight_seconds=(len(samples)-1)/CAMERA_HZ, camera_frames=len(samples)-1,
@@ -179,10 +192,19 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_li
                 corrections=corrections, track_xyz_m=samples.tolist())
 
 
-def run_trial(route, altitude, trial, renderer, vins_path, correct, directory, *, depth_limit=99.5):
+def save_sensor_frame(prefix, label, rgb):
+    path = prefix.with_name(f"{prefix.name}_{label}_rgb.png")
+    if not cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+        raise OSError(f"Could not save {path}")
+
+
+def run_trial(route, altitude, trial, renderer, vins_path, correct, directory, *, depth_limit=99.5,
+              save_frames=False, feature_max_depth_m=None):
     directory.mkdir(parents=True, exist_ok=True)
-    with open_vins(vins_path, directory / f"{trial:03}.log", (*route["xy"][0], altitude), renderer) as vins:
-        result = simulate_flight(route, altitude, trial, renderer, vins, correct, depth_limit=depth_limit)
+    with open_vins(vins_path, directory / f"{trial:03}.log", (*route["xy"][0], altitude), renderer,
+                   feature_max_depth_m=feature_max_depth_m) as vins:
+        result = simulate_flight(route, altitude, trial, renderer, vins, correct, depth_limit=depth_limit,
+                                 frame_prefix=directory / f"{trial:03}" if save_frames else None)
     save_json(directory / f"{trial:03}.json", result)
     return result
 

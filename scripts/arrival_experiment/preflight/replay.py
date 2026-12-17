@@ -112,7 +112,7 @@ def sensor_trial(bundle, site, case, route, metadata, renderer, output, args):
         return localize(backend, frame, renderer.K, np.zeros(5), reference, prior, "prior", seed)
 
     manifest = dict(reference=identity, route=route, localizer=backend.identity,
-                    openvins=file_hash(args.openvins))
+                    openvins=file_hash(args.openvins), openvins_feature_depth_m=metadata["depth_far_m"])
     path = output / "sensor.json"
     if path.is_file() and read_json(path) != manifest:
         raise ValueError("Sensor inputs changed. Use a new output directory.")
@@ -120,7 +120,8 @@ def sensor_trial(bundle, site, case, route, metadata, renderer, output, args):
     for trial in range(1, args.trials + 1):
         if not (output / f"{trial:03}.json").is_file():
             run_trial(route, route["altitude_m"], trial, renderer, args.openvins, correct, output,
-                      depth_limit=metadata["depth_far_m"])
+                      depth_limit=metadata["depth_far_m"], save_frames=True,
+                      feature_max_depth_m=metadata["depth_far_m"])
 
 
 def main():

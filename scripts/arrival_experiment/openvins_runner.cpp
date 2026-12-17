@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Synchronous, simulation-only frame input for OpenVINS v2.7.
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <unistd.h>
@@ -8,7 +11,19 @@
 #include "cam/CamRadtan.h"
 #include "core/VioManager.h"
 #include "state/State.h"
+#include "track/TrackBase.h"
 #include "utils/sensor_data.h"
+
+class ArrivalVioManager final : public ov_msckf::VioManager {
+public:
+  using VioManager::VioManager;
+
+  std::size_t active_camera_tracks() {
+    const auto ids = trackFEATS->get_last_ids();
+    const auto camera = ids.find(0);
+    return camera == ids.end() ? 0 : camera->second.size();
+  }
+};
 
 int main() {
   std::unique_ptr<FILE, decltype(&std::fclose)> response(fdopen(dup(STDOUT_FILENO), "w"), &std::fclose);
@@ -49,7 +64,20 @@ int main() {
   options.init_options.use_stereo = options.use_stereo;
   options.init_options.camera_intrinsics = options.camera_intrinsics;
   options.init_options.camera_extrinsics = options.camera_extrinsics;
-  ov_msckf::VioManager estimator(options);
+  // initialize_with_gt bypasses the normal transition to the tracking budget.
+  options.init_options.init_max_features = options.num_pts;
+  if (const char *depth_limit = std::getenv("ARRIVAL_VIO_FEATURE_DEPTH_M")) {
+    char *end = nullptr;
+    const double max_depth = std::strtod(depth_limit, &end);
+    if (end == depth_limit || *end != '\0' || !std::isfinite(max_depth) || max_depth <= options.featinit_options.min_dist) {
+      std::fprintf(stderr, "[arrival] Invalid ARRIVAL_VIO_FEATURE_DEPTH_M: %s\n", depth_limit);
+      return 6;
+    }
+    options.featinit_options.max_dist = max_depth;
+  }
+  std::fprintf(stderr, "[arrival] OpenVINS tracking budget: %d; max feature depth: %.3f m\n",
+               options.num_pts, options.featinit_options.max_dist);
+  ArrivalVioManager estimator(options);
   Eigen::Matrix<double, 17, 1> initial;
   initial << t0, 0, 0, 0, 1, start, Eigen::Matrix<double, 9, 1>::Zero();
   estimator.initialize_with_gt(initial);
@@ -82,6 +110,8 @@ int main() {
     const auto p = state->_imu->pos();
     const auto q = state->_imu->quat();
     const auto updated_features = estimator.get_good_features_MSCKF().size();
+    std::fprintf(stderr, "[arrival] t=%.3f active_tracks=%zu msckf_used=%zu slam_landmarks=%zu\n",
+                 t, estimator.active_camera_tracks(), updated_features, estimator.get_features_SLAM().size());
     std::fprintf(response.get(), "%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %zu\n",
                  state->_timestamp, p(0), p(1), p(2), q(0), q(1), q(2), q(3), updated_features);
     std::fflush(response.get());
