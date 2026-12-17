@@ -27,11 +27,16 @@ __pycache__/
 /misc/pytest*/
 /results/visibility_setup_pytest/
 /results/route_planning_*tests_*/
+/scripts/arrival_experiment/inputs/
+/scripts/arrival_experiment/scripts/
+/scripts/arrival_experiment/gazebo/
+/scripts/arrival_experiment/preflight/results/
 
 # Local route-planning and propagation runs
 /results/agro-full-*/
 /results/pyatka-*/
 /results/pyatka-*-config-*.json
+/results/preflight-*/
 /scripts/pipeline/chance_constrained/propagation/results/
 *.log
 *.tmp
