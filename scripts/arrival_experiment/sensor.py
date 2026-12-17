@@ -1,7 +1,7 @@
-"""Closed-loop NaturalForest pilot and resumable 100-flight sensor series."""
+"""Closed-loop arrival pilot and resumable sensor series."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import math
 import os
 from pathlib import Path
@@ -14,12 +14,13 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from shapely import LineString, distance, points
 
+from scripts.correction_models.environment import verify_cuda_matmul
 from scripts.planning_core.search import time_only_astar
 from scripts.visibility_localization.backend import AnyVisLocBackend, localize
 from scripts.visibility_localization.core import Prior, defaults, digest, file_hash, stable_seed
 
 from .planning import PERIOD, SIGMA_FLOOR, SceneGrid, read_json, save_json, task_candidates
-from .scene import SENSOR_CAMERA_TO_ENU, SENSOR_TILT_DEG, open_renderer, read_reference
+from .scene import GAZEBO_SCENES, SENSOR_CAMERA_TO_ENU, SENSOR_TILT_DEG, open_renderer, read_reference
 
 
 CAMERA_HZ = 10
@@ -31,10 +32,11 @@ EXTERNAL_CONDITIONS = dict(gyro_noise_rad_s=.002, accelerometer_noise_m_s2=.025,
 
 
 class OpenVins:
-    def __init__(self, process, start, K, image_shape):
+    def __init__(self, process, start, K, image_shape, camera_to_enu=SENSOR_CAMERA_TO_ENU):
         self.process = process
+        self.camera_to_enu = camera_to_enu
         h, w = image_shape
-        qx, _, _, qw = Rotation.from_matrix(SENSOR_CAMERA_TO_ENU).as_quat()
+        qx, _, _, qw = Rotation.from_matrix(camera_to_enu).as_quat()
         parameters = [w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2], qx, qw, 1., *start]
         self.process.stdin.write((" ".join(map(str, parameters)) + "\n").encode())
 
@@ -51,13 +53,13 @@ class OpenVins:
             raise TimeoutError("OpenVINS timed out. See the per-flight log.")
         response = self.process.stdout.readline()
         if not response:
-            raise RuntimeError("OpenVINS exited. See the per-flight log.")
+            raise EOFError("OpenVINS closed its response stream")
         state = np.asarray([float(v) for v in response.split()])
         if state.shape != (9,) or not np.isfinite(state).all():
             raise ValueError("Malformed OpenVINS response")
         if abs(state[0] - time) > 1e-6 or np.linalg.norm(state[4:8]) < .9:
             return None
-        camera = Rotation.from_quat(state[4:8]).as_matrix() @ SENSOR_CAMERA_TO_ENU
+        camera = Rotation.from_quat(state[4:8]).as_matrix() @ self.camera_to_enu
         return state[1:4], camera, int(state[8])
 
 
@@ -67,9 +69,20 @@ def open_vins(executable, log, start, renderer):
         process = subprocess.Popen([str(executable.resolve(strict=True))], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=errors)
         try:
-            yield OpenVins(process, start, renderer.K, (renderer.height, renderer.width))
+            yield OpenVins(process, start, renderer.K, (renderer.height, renderer.width),
+                           getattr(renderer, "camera_to_enu", SENSOR_CAMERA_TO_ENU))
+        except (BrokenPipeError, EOFError) as error:
+            try:
+                status = f"exit code {process.wait(timeout=1)}"
+            except subprocess.TimeoutExpired:
+                status = "process still running"
+            with log.open("rb") as report:
+                report.seek(max(0, log.stat().st_size - 4000))
+                details = report.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"OpenVINS connection closed ({status}). Log: {log}\n{details}") from error
         finally:
-            process.stdin.close()
+            with suppress(BrokenPipeError):
+                process.stdin.close()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -78,7 +91,7 @@ def open_vins(executable, log, start, renderer):
             process.stdout.close()
 
 
-def simulate_flight(route, altitude, trial, renderer, vins, correct):
+def simulate_flight(route, altitude, trial, renderer, vins, correct, *, depth_limit=99.5):
     """Kinematic plant with bounded horizontal acceleration and level attitude."""
     start_wall = monotonic()
     path = np.asarray(route["xy"], dtype=float)
@@ -129,7 +142,8 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct):
         rgb, depth = renderer.capture(position)
         track.append(position.copy())
         state = vins.estimate(1 + frame/CAMERA_HZ, rgb, imu)
-        if state is None or not np.any(np.isfinite(depth) & (depth > .01) & (depth < 99.5)):
+        valid_depth = np.isfinite(depth) & (depth > .01) & (depth < depth_limit)
+        if state is None or not valid_depth.any():
             status = "navigation_lost"
             break
         vio, rotation, features = state
@@ -165,10 +179,19 @@ def simulate_flight(route, altitude, trial, renderer, vins, correct):
                 corrections=corrections, track_xyz_m=samples.tolist())
 
 
-def pilot_route(reference):
+def run_trial(route, altitude, trial, renderer, vins_path, correct, directory, *, depth_limit=99.5):
+    directory.mkdir(parents=True, exist_ok=True)
+    with open_vins(vins_path, directory / f"{trial:03}.log", (*route["xy"][0], altitude), renderer) as vins:
+        result = simulate_flight(route, altitude, trial, renderer, vins, correct, depth_limit=depth_limit)
+    save_json(directory / f"{trial:03}.json", result)
+    return result
+
+
+def pilot_route(reference, *, open_endpoints=False):
     grid = SceneGrid(reference)
-    for start, goal in task_candidates(grid):
-        if not all(grid.covered[y, x] for x, y in (start, goal)):
+    allowed = grid.open_endpoints() if open_endpoints else grid.covered
+    for start, goal in task_candidates(grid, wide=open_endpoints):
+        if not all(allowed[y, x] for x, y in (start, goal)):
             continue
         graph = grid.graph(start, goal, 5)
         edges = time_only_astar(graph, None, threshold=0, deadline=np.inf).route
@@ -179,14 +202,25 @@ def pilot_route(reference):
     raise ValueError("No pilot path reaches two scheduled corrections inside the mapped area")
 
 
-def run_sensor(reference_path, renderer_path, vins_path, upstream, checkpoint, output, planning_path):
+def run_sensor(reference_path, renderer_path, vins_path, upstream, checkpoint, output, planning_path,
+               max_trials=None):
     reference, meta = read_reference(reference_path)
-    renderer_hash = file_hash(renderer_path)
+    renderer_factory, log_name = open_renderer, "unity.log"
+    if meta["scene"] in GAZEBO_SCENES:
+        from .gazebo import open_gazebo, renderer_fingerprint
+
+        renderer_factory, log_name = open_gazebo, "gazebo.log"
+        renderer_hash = renderer_fingerprint(renderer_path)
+    else:
+        renderer_hash = file_hash(renderer_path)
     if renderer_hash != meta["renderer_sha256"]:
         raise ValueError("Sensor renderer must match the renderer used for the reference")
     pilot = planning_path is None
+    manifest_path = output / "sensor.json"
+    previous = read_json(manifest_path) if manifest_path.exists() else None
     if pilot:
-        route, altitude = pilot_route(reference)
+        open_endpoints = previous.get("open_endpoints", False) if previous else meta["scene"] in GAZEBO_SCENES
+        route, altitude = pilot_route(reference, open_endpoints=open_endpoints)
         routes = {digest(route): route}
     else:
         campaign = read_json(planning_path / "planning.json")
@@ -202,19 +236,25 @@ def run_sensor(reference_path, renderer_path, vins_path, upstream, checkpoint, o
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     config = dict(defaults(), matching_method="Roma", map_alignment="prior_yaw", reference_mode="aerial")
     output.mkdir(parents=True, exist_ok=True)
-    manifest_path = output / "sensor.json"
     manifest = dict(reference=reference.identity, renderer=renderer_hash, openvins_runner=file_hash(vins_path),
                     openvins_library=file_hash(vins_path.with_name("libov_msckf_lib.so")),
                     camp=file_hash(checkpoint), pilot=pilot, altitude_m=altitude, camera_hz=CAMERA_HZ,
                     imu_hz=IMU_HZ, conditions=EXTERNAL_CONDITIONS, tilt_deg=SENSOR_TILT_DEG,
                     sigma_floor_m=SIGMA_FLOOR, route_ids=sorted(routes), config=config)
-    previous = read_json(manifest_path) if manifest_path.exists() else None
+    if pilot and open_endpoints:
+        manifest["open_endpoints"] = True
     if previous and any(previous[k] != v for k, v in manifest.items()):
         raise ValueError("Sensor inputs changed. Use a new output directory.")
     jobs = [(route_id, route, trial) for route_id, route in routes.items()
             for trial in range(1, 2 if pilot else TRIALS + 1)
             if not (output / route_id / f"{trial:03}.json").exists()]
+    if max_trials is not None:
+        if max_trials < 1:
+            raise ValueError("Batch size must be positive")
+        jobs = jobs[:max_trials]
     if jobs:
+        verify_cuda_matmul()
+        print("CUDA preflight passed with cuSOLVER preferred.", flush=True)
         backend = AnyVisLocBackend(upstream, config, checkpoint)
         manifest["localizer"] = backend.identity
         if previous and previous.get("localizer") != backend.identity:
@@ -222,8 +262,8 @@ def run_sensor(reference_path, renderer_path, vins_path, upstream, checkpoint, o
         save_json(manifest_path, manifest)
         pose = (*jobs[0][1]["xy"][0], altitude)
         h, w = meta["image_shape"]
-        with open_renderer(renderer_path, output / "unity.log", pose,
-                           width=w, height=h, tilt=SENSOR_TILT_DEG) as renderer:
+        with renderer_factory(renderer_path, output / log_name, pose, width=w, height=h,
+                              tilt=SENSOR_TILT_DEG, graphics_mode=meta.get("graphics_mode")) as renderer:
             if not np.allclose(renderer.K, meta["K"]):
                 raise ValueError("Camera calibration differs from the reference")
 
@@ -231,11 +271,7 @@ def run_sensor(reference_path, renderer_path, vins_path, upstream, checkpoint, o
                 return localize(backend, rgb, renderer.K, np.zeros(5), reference, prior, "prior", seed)
 
             for route_id, route, trial in jobs:
-                directory = output / route_id
-                directory.mkdir(exist_ok=True)
-                with open_vins(vins_path, directory / f"{trial:03}.log", (*route["xy"][0], altitude), renderer) as vins:
-                    result = simulate_flight(route, altitude, trial, renderer, vins, correct)
-                save_json(directory / f"{trial:03}.json", result)
+                result = run_trial(route, altitude, trial, renderer, vins_path, correct, output / route_id)
                 print(route_id[:12], trial, result["status"], f"{result['wall_seconds']:.1f}s", flush=True)
     elif not previous:
         save_json(manifest_path, manifest)
@@ -256,8 +292,10 @@ def main():
     for name in ("reference", "renderer", "openvins", "anyvisloc", "checkpoint", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--planning", type=Path, help="Use the frozen 16-case campaign instead of one pilot")
+    parser.add_argument("--max-trials", type=int, help="Limit the number of unfinished trials in this session")
     a = parser.parse_args()
-    run_sensor(a.reference, a.renderer, a.openvins, a.anyvisloc, a.checkpoint, a.output, a.planning)
+    run_sensor(a.reference, a.renderer, a.openvins, a.anyvisloc, a.checkpoint, a.output, a.planning,
+               max_trials=a.max_trials)
 
 
 if __name__ == "__main__":

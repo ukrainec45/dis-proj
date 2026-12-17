@@ -1,5 +1,6 @@
 """Regression checks for geometry, planning artifacts, and feedback ordering."""
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,6 +25,41 @@ class FlatRenderer:
         blue = 128 + 70*np.cos(xyz[:, 1] / 4)
         rgb = np.column_stack([green, green, blue]).reshape(self.height, self.width, 3).astype(np.uint8)
         return rgb, depth
+
+
+def test_unity_logs_are_copied_after_startup_failure(tmp_path):
+    destination = tmp_path / "drive" / "unity.log"
+    with pytest.raises(RuntimeError, match="startup failed"):
+        with scene.local_player_logs(destination) as (player, console):
+            assert player.parent != destination.parent
+            player.write_bytes(b"instantiate object\n")
+            console.write_bytes(b"console output\n")
+            assert not destination.exists()
+            raise RuntimeError("startup failed")
+    assert destination.read_bytes() == b"instantiate object\n"
+    assert destination.with_suffix(".console.log").read_bytes() == b"console output\n"
+
+
+def test_reference_retries_renderer_startup_and_records_working_mode(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARRIVAL_UNITY_GRAPHICS", raising=False)
+    executable = tmp_path / "renderer"
+    executable.write_bytes(b"test executable")
+    attempts = []
+
+    @contextmanager
+    def open_renderer(executable, log, pose, *, width, height, graphics_mode):
+        attempts.append((graphics_mode, log.parent.name))
+        if len(attempts) == 1:
+            raise scene.RendererStartupError("default mode timed out")
+        yield FlatRenderer()
+
+    monkeypatch.setattr(scene, "open_renderer", open_renderer)
+    output = tmp_path / "scene"
+    metadata = scene.capture_reference(executable, output, center=(0, 0), altitude=54,
+                                       span=120, resolution=.5)
+    assert attempts == [("default", "default"), ("glcore-software", "glcore-software")]
+    assert metadata["graphics_mode"] == "glcore-software"
+    assert scene.read_reference(output / "reference.json")[1]["graphics_mode"] == "glcore-software"
 
 
 def test_depth_tiles_align_in_enu(tmp_path):

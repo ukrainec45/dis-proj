@@ -1,4 +1,4 @@
-"""Freeze task profiles and run the sixteen NaturalForest planning cases."""
+"""Freeze task profiles and run the sixteen arrival planning cases."""
 
 import argparse
 from functools import partial
@@ -8,6 +8,7 @@ from time import monotonic
 
 from affine import Affine
 import numpy as np
+from scipy.ndimage import minimum_filter
 
 from scripts.correction_models.raster import WindowReference, bounded_window, geometry_bounds
 from scripts.pipeline.nav_quality import compute_rgb_localization_metric
@@ -18,7 +19,7 @@ from scripts.planning_core.simulation import ARRIVED, Simulator, load_drift, low
 from scripts.planning_core.vml import ForestCorrection
 from scripts.visibility_localization.core import digest, file_hash, stable_seed
 
-from .scene import SENSOR_CAMERA_TO_ENU, read_reference
+from .scene import GAZEBO_SCENES, SENSOR_CAMERA_TO_ENU, read_reference
 
 
 METHODS = {"time_only_astar": time_only_astar, "astar_post": partial(astar, incremental=False),
@@ -31,6 +32,9 @@ SEARCH_SECONDS = 300
 THRESHOLD = .90
 SPEED = 2.5
 SIGMA_FLOOR = 5.
+ENDPOINT_RADIUS_M = 6.
+ENDPOINT_MAX_RELIEF_M = 1.5
+ENDPOINT_GROUND_TOLERANCE_M = 2.5
 
 
 def read_json(path):
@@ -88,7 +92,7 @@ class SceneGrid:
         self.stride = reference.resolution * self.side
         rows, cols = np.asarray(reference.dsm.shape) // self.side
         if min(rows, cols) < 8:
-            raise ValueError("NaturalForest reference is too small for task selection")
+            raise ValueError("The reference is too small for task selection")
         rgb = reference.bgr[:rows*self.side, :cols*self.side, ::-1]
         patches = rgb.reshape(rows, self.side, cols, self.side, 3).swapaxes(1, 2)
         self.quality, self.corners, self.texture = compute_rgb_localization_metric(patches)
@@ -100,6 +104,29 @@ class SceneGrid:
 
     def xy(self, cell):
         return tuple(self.ref.pixels_to_enu(np.asarray(cell) * self.side + (self.side - 1) / 2))
+
+    def open_endpoints(self):
+        """Find flat patches near surrounding ground level in the surface model."""
+        dsm = np.asarray(self.ref.dsm)
+        rows, cols = self.covered.shape
+        blocks = dsm[:rows*self.side, :cols*self.side].reshape(rows, self.side, cols, self.side)
+        lows = np.where(np.isfinite(blocks), blocks, np.inf).min(axis=(1, 3))
+        ground = minimum_filter(lows, size=9, mode="nearest")
+        rx, ry = np.ceil(ENDPOINT_RADIUS_M / self.ref.resolution).astype(int)
+        yy, xx = np.ogrid[-ry:ry+1, -rx:rx+1]
+        dx, dy = self.ref.resolution
+        disk = (xx*dx)**2 + (yy*dy)**2 <= ENDPOINT_RADIUS_M**2
+        allowed = np.zeros_like(self.covered)
+        for y, x in zip(*np.nonzero(self.covered)):
+            col, row = np.rint(np.array([x, y]) * self.side + (self.side - 1) / 2).astype(int)
+            if not (rx <= col < dsm.shape[1]-rx and ry <= row < dsm.shape[0]-ry):
+                continue
+            if dsm[row, col] > ground[y, x] + ENDPOINT_GROUND_TOLERANCE_M:
+                continue
+            patch = dsm[row-ry:row+ry+1, col-rx:col+rx+1][disk]
+            valid = patch[np.isfinite(patch)]
+            allowed[y, x] = len(valid) >= .95 * len(patch) and np.ptp(valid) <= ENDPOINT_MAX_RELIEF_M
+        return allowed
 
     def graph(self, start, goal, radius, quality_weight=0.):
         rows, cols = self.covered.shape
@@ -124,15 +151,32 @@ class SceneGrid:
         return Graph(start, self.xy(start), self.xy(goal), radius, edges, finish_at_center=True)
 
 
-def task_candidates(grid):
+def task_candidates(grid, *, staggered=False, wide=False):
     rows, cols = grid.covered.shape
-    # Systematic pairs with interior margin and comparable spans.
+    if wide:
+        for near, far in ((.15, .15), (.1, .2), (.2, .1)):
+            left, right = round((cols - 1) * near), round((cols - 1) * (1-far))
+            top, bottom = round((rows - 1) * near), round((rows - 1) * (1-far))
+            for shift in (0, -1, 1, -2, 2, -3, 3):
+                for row in range(3, rows - 3, 2):
+                    yield (left, row), (right, row + shift)
+                for col in range(3, cols - 3, 2):
+                    yield (col, top), (col + shift, bottom)
+        return
     left, right = round((cols - 1) * .25), round((cols - 1) * .75)
     top, bottom = round((rows - 1) * .25), round((rows - 1) * .75)
     for row in range(top, bottom + 1, 2):
         yield (left, row), (right, row)
     for col in range(left, right + 1, 2):
         yield (col, top), (col, bottom)
+    if staggered:
+        # Include short diagonals in this scene, so routes of equal length can
+        # pass on different sides of a feature while keeping comparable spans.
+        for shift in (-2, -1, 1, 2):
+            for row in range(top, bottom + 1, 2):
+                yield (left, row), (right, row + shift)
+            for col in range(left, right + 1, 2):
+                yield (col, top), (col + shift, bottom)
 
 
 def profile(grid, route, goal):
@@ -151,8 +195,10 @@ def freeze_tasks(reference_path, output):
     reference, meta = read_reference(reference_path)
     grid = SceneGrid(reference)
     candidates = []
-    for start, goal in task_candidates(grid):
-        if not all(grid.covered[y, x] for x, y in (start, goal)):
+    gazebo = meta["scene"] in GAZEBO_SCENES
+    endpoints = grid.open_endpoints() if gazebo else grid.covered
+    for start, goal in task_candidates(grid, staggered=gazebo, wide=gazebo):
+        if not all(endpoints[y, x] for x, y in (start, goal)):
             continue
         profiles = []
         for weight in (0., 3.):
@@ -164,6 +210,8 @@ def freeze_tasks(reference_path, output):
         if len(profiles) != 2:
             continue
         fastest, alternate = profiles
+        if gazebo and fastest["time_s"] < 3 * PERIOD:
+            continue
         if (alternate["time_s"] <= 1.6 * fastest["time_s"]
                 and alternate["xy"] != fastest["xy"]):
             candidates.append(dict(start=start, goal=goal, fastest=fastest, alternate=alternate,
@@ -171,7 +219,8 @@ def freeze_tasks(reference_path, output):
     pairs = [(a, b) for a in candidates for b in candidates
              if abs(a["contrast"]) <= .05 and b["contrast"] >= .10]
     if not pairs:
-        raise ValueError("No task pair meets the 0.05/0.10 quality-contrast cutoffs in this crop")
+        geometry = " with flat open endpoints and at least three correction times" if gazebo else ""
+        raise ValueError(f"No task pair meets the 0.05/0.10 quality-contrast cutoffs{geometry} in this crop")
     a, b = min(pairs, key=lambda p: (abs(p[0]["fastest"]["time_s"] - p[1]["fastest"]["time_s"]),
                                      -p[1]["contrast"], abs(p[0]["contrast"])))
     tasks = {"task1": a, "task2": b}
@@ -211,7 +260,7 @@ def run_planning(reference_path, task_path, segments, frozen, model, output):
     grid = SceneGrid(reference)
     task_set = read_json(task_path)
     if task_set["reference"] != reference.identity or grid.altitude != task_set["altitude_m"]:
-        raise ValueError("Frozen tasks do not match the NaturalForest reference")
+        raise ValueError("Frozen tasks do not match the reference")
     camera = (tuple(meta["image_shape"]), np.asarray(meta["K"]), SENSOR_CAMERA_TO_ENU)
     correction = ForestCorrection(LocalCorrectionMap(reference), frozen, model, grid.altitude,
                                   camera=camera, absolute_altitude=True, sigma_floor=SIGMA_FLOOR)

@@ -1,11 +1,13 @@
 """NaturalForest RGB/depth capture and metric reference in local ENU."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 import subprocess
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 import cv2
@@ -18,18 +20,32 @@ from scripts.visibility_localization.data import load_reference
 
 SCENE_ID = 3
 RENDERER_RELEASE = "0.0.5"
+GAZEBO_SCENE = "Gazebo woodland"
+GAZEBO_BAYLANDS = "Gazebo Baylands"
+GAZEBO_SCENES = (GAZEBO_SCENE, GAZEBO_BAYLANDS)
+GAZEBO_RELEASE = "Gazebo Harmonic"
 NADIR = np.diag([1., -1., -1.])
 SENSOR_TILT_DEG = 2.
 SENSOR_CAMERA_TO_ENU = Rotation.from_euler("x", SENSOR_TILT_DEG, degrees=True).as_matrix() @ NADIR
+GRAPHICS_FLAGS = {"default": [], "glcore": ["-force-glcore"], "vulkan": ["-force-vulkan"],
+                  "glcore-software": ["-force-glcore"], "vulkan-software": ["-force-vulkan"],
+                  "glcore-direct": ["-force-glcore", "-force-gfx-direct"]}
+AUTO_GRAPHICS = ("default", "glcore-software", "vulkan-software")
+
+
+class RendererStartupError(RuntimeError):
+    """Unity failed before delivering its first RGB-D frame."""
 
 
 class Renderer:
     """Flightlib 0.0.5 wire protocol with one downward-looking camera."""
 
-    def __init__(self, publisher, subscriber, width=960, height=720, hfov=74, tilt=0.):
+    def __init__(self, publisher, subscriber, width=960, height=720, hfov=74, tilt=0., with_depth=True):
         self.publisher, self.subscriber = publisher, subscriber
         self.width, self.height = width, height
         self.tilt = tilt
+        self.with_depth = with_depth
+        self.image_count = 2 if with_depth else 1
         focal = width / (2 * np.tan(np.deg2rad(hfov / 2)))
         self.vfov = float(np.rad2deg(2 * np.arctan(height / (2 * focal))))
         self.K = np.array([[focal, 0, (width - 1) / 2],
@@ -46,21 +62,29 @@ class Renderer:
                     "fov": self.vfov, "channels": 3, "nearClipPlane": [.01] * 4,
                     "farClipPlane": [1000., 100., 1000., 1000.], "depthScale": .2,
                     "T_BC": np.eye(4).ravel().tolist(), "isDepth": False,
-                    "enabledLayers": [True, False, False], "outputIndex": 0,
+                    "enabledLayers": [self.with_depth, False, False], "outputIndex": 0,
                 }]}
 
     def send(self, message):
         self.publisher.send_multipart([b"Pose", json.dumps(message).encode()])
 
     def connect(self, pose, process, timeout=90):
-        deadline = monotonic() + timeout
+        started = monotonic()
+        deadline = started + timeout
         while monotonic() < deadline and process.poll() is None:
             self.send({"scene_id": SCENE_ID, "vehicles": [self.vehicle(pose)], "objects": []})
             if self.subscriber.poll(200):
                 message = self.subscriber.recv_multipart()
-                if json.loads(message[0]).get("ready") is True:
+                metadata = json.loads(message[0])
+                # Unity emits one ready packet. A frame with ID 0 after a
+                # settings message also confirms it reached the render loop.
+                if (metadata.get("ready") is True
+                        or (len(message) == self.image_count + 1 and metadata.get("frame_id") == 0)):
                     return
-        raise RuntimeError("NaturalForest handshake failed. See the Unity player log.")
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(f"Unity exited with code {exit_code} before confirming NaturalForest initialization")
+        raise TimeoutError(f"Unity did not confirm NaturalForest initialization within {monotonic() - started:.1f} s")
 
     def capture(self, pose):
         self.frame_id += 1
@@ -70,39 +94,75 @@ class Renderer:
             metadata, *images = self.subscriber.recv_multipart()
             if json.loads(metadata).get("frame_id") != self.frame_id:
                 continue
-            if len(images) != 2:
-                raise RuntimeError("Expected RGB and float32 depth from Flightmare 0.0.5")
+            if len(images) != self.image_count:
+                raise RuntimeError(f"Expected {self.image_count} image buffers from Flightmare, got {len(images)}")
             shape = (self.height, self.width)
             rgb = np.frombuffer(images[0], np.uint8).reshape(*shape, 3)[::-1].copy()
-            depth = np.frombuffer(images[1], "<f4").reshape(shape)[::-1] * 100
+            depth = np.frombuffer(images[1], "<f4").reshape(shape)[::-1] * 100 if self.with_depth else None
             return rgb, depth
         raise TimeoutError(f"Unity did not return frame {self.frame_id}")
 
 
+def graphics_environment(mode):
+    env = os.environ.copy()
+    if mode in ("glcore-software", "glcore-direct"):
+        env.update(LIBGL_ALWAYS_SOFTWARE="true", GALLIUM_DRIVER="llvmpipe")
+    elif mode == "vulkan-software":
+        drivers = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+        if not drivers:
+            raise RendererStartupError("Mesa lavapipe ICD is missing")
+        env.update(VK_DRIVER_FILES=str(drivers[0]), VK_ICD_FILENAMES=str(drivers[0]))
+    return env
+
+
 @contextmanager
-def open_renderer(executable, log, pose, *, width=960, height=720, tilt=0.):
+def local_player_logs(destination):
+    """Keep Unity's high-volume log writes off mounted cloud storage."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="naturalforest-unity-") as directory:
+        local = Path(directory) / "unity.log"
+        local_console = local.with_suffix(".console.log")
+        try:
+            yield local, local_console
+        finally:
+            for source, target in ((local, destination),
+                                   (local_console, destination.with_suffix(".console.log"))):
+                if source.is_file():
+                    copyfile(source, target)
+
+
+@contextmanager
+def open_renderer(executable, log, pose, *, width=960, height=720, tilt=0., graphics_mode=None,
+                  with_depth=True):
     import zmq
 
     executable, log = Path(executable).resolve(strict=True), Path(log).resolve()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    api = os.environ.get("ARRIVAL_UNITY_GRAPHICS", "auto")
-    graphics = {"auto": [], "vulkan": ["-force-vulkan"], "glcore": ["-force-glcore"]}
-    if api not in graphics:
-        raise ValueError("ARRIVAL_UNITY_GRAPHICS must be auto, vulkan or glcore")
+    mode = graphics_mode or os.environ.get("ARRIVAL_UNITY_GRAPHICS", "auto")
+    if mode == "auto":
+        mode = "default"
+    if mode not in GRAPHICS_FLAGS:
+        raise ValueError(f"Unknown Unity graphics mode: {mode}")
+    flags = GRAPHICS_FLAGS[mode]
+    env = graphics_environment(mode)
     with zmq.Context() as context, context.socket(zmq.PUB) as pub, context.socket(zmq.SUB) as sub:
         for socket in (pub, sub):
             socket.linger = 0
         pub.bind("tcp://127.0.0.1:10253")
         sub.bind("tcp://127.0.0.1:10254")
         sub.subscribe(b"")
-        renderer = Renderer(pub, sub, width, height, tilt=tilt)
-        with log.with_suffix(".console.log").open("wb") as console:
-            process = subprocess.Popen([str(executable), *graphics[api], "-client-ip", "127.0.0.1",
-                                        "-screen-width", "960", "-screen-height", "720",
-                                        "-logFile", str(log)], cwd=executable.parent,
-                                       stdout=console, stderr=subprocess.STDOUT)
+        renderer = Renderer(pub, sub, width, height, tilt=tilt, with_depth=with_depth)
+        with local_player_logs(log) as (local_log, local_console), local_console.open("wb") as console:
+            process = subprocess.Popen([str(executable), *flags, "-client-ip", "127.0.0.1",
+                                        "-screen-fullscreen", "0", "-screen-width", str(width),
+                                        "-screen-height", str(height),
+                                        "-logFile", str(local_log)], cwd=executable.parent,
+                                       stdout=console, stderr=subprocess.STDOUT, env=env)
             try:
-                renderer.connect(pose, process)
+                try:
+                    renderer.connect(pose, process)
+                    renderer.capture(pose)
+                except (RuntimeError, TimeoutError) as exc:
+                    raise RendererStartupError(f"{mode}: {exc} ({log})") from exc
                 yield renderer
             finally:
                 if process.poll() is None:
@@ -142,7 +202,8 @@ def splat(rgb_map, dsm, rgb, xyz, origin, resolution):
     rgb_map[rows[top], cols[top]] = rgb[inside][top]
 
 
-def build_reference(renderer, output, *, center, altitude, span, resolution, renderer_sha256):
+def build_reference(renderer, output, *, center, altitude, span, resolution, renderer_sha256,
+                    graphics_mode="default", scene="NaturalForest", renderer_release=RENDERER_RELEASE):
     output = Path(output)
     if (output / "reference.json").exists():
         raise FileExistsError(output / "reference.json")
@@ -176,7 +237,7 @@ def build_reference(renderer, output, *, center, altitude, span, resolution, ren
     agreement = float(np.mean(height_error <= 2)) if len(height_error) else 0.
     spatial_contrast = float(rgb.reshape(-1, 3).std(axis=0).max())
     if coverage < .8 or len(height_error) < 1000 or agreement < .65 or spatial_contrast < 5 or rgb_error > 45:
-        raise ValueError(f"NaturalForest map validation failed: coverage={coverage:.3f}, "
+        raise ValueError(f"{scene} map validation failed: coverage={coverage:.3f}, "
                          f"overlap={len(height_error)}, heights within 2 m={agreement:.3f}, "
                          f"median colour error={rgb_error:.1f}/255")
 
@@ -187,8 +248,8 @@ def build_reference(renderer, output, *, center, altitude, span, resolution, ren
     np.save(output / "dsm.npy", dsm)
     np.savez_compressed(output / "holdout_view.npz", rgb=rgb, depth=depth, K=renderer.K,
                         pose=check_pose, camera_to_enu=NADIR)
-    metadata = dict(scene="NaturalForest", renderer_release=RENDERER_RELEASE,
-                    renderer_sha256=renderer_sha256, frame="local ENU metres",
+    metadata = dict(scene=scene, renderer_release=renderer_release,
+                    renderer_sha256=renderer_sha256, graphics_mode=graphics_mode, frame="local ENU metres",
                     image_shape=[renderer.height, renderer.width], K=renderer.K.tolist(),
                     mapping_poses=poses, holdout_pose=check_pose, coverage=coverage,
                     holdout_height_agreement=agreement, overlap_samples=len(height_error),
@@ -207,15 +268,63 @@ def build_reference(renderer, output, *, center, altitude, span, resolution, ren
 def read_reference(path):
     path = Path(path)
     metadata = json.loads(path.read_text(encoding="utf-8"))
-    if (metadata["scene"] != "NaturalForest" or metadata["frame"] != "local ENU metres"
-            or metadata["renderer_release"] != RENDERER_RELEASE):
-        raise ValueError("Expected a NaturalForest local metric reference")
+    scene = metadata["scene"]
+    release = RENDERER_RELEASE if scene == "NaturalForest" else None
+    if scene in GAZEBO_SCENES:
+        release = GAZEBO_RELEASE
+    if not release or metadata["frame"] != "local ENU metres" or metadata["renderer_release"] != release:
+        raise ValueError("Expected a supported local ENU reference")
     reference = load_reference(path)
     if (reference.bgr.shape[:2] != reference.dsm.shape
             or not np.array_equal(reference.origin, reference.dsm_origin)
             or not np.array_equal(reference.resolution, reference.dsm_resolution)):
         raise ValueError("RGB and DSM must align")
     return reference, metadata
+
+
+def capture_reference(executable, output, *, center, altitude, span, resolution):
+    preference = os.environ.get("ARRIVAL_UNITY_GRAPHICS", "auto")
+    modes = AUTO_GRAPHICS if preference == "auto" else (preference,)
+    fingerprint = file_hash(executable)
+    errors = []
+    with ExitStack() as stack:
+        for mode in modes:
+            log = output / "startup" / mode / "unity.log"
+            print(f"Trying Flightmare graphics mode {mode}", flush=True)
+            try:
+                renderer = stack.enter_context(open_renderer(executable, log, (*center, altitude),
+                                                             width=1280, height=960, graphics_mode=mode))
+            except RendererStartupError as exc:
+                errors.append(str(exc))
+                print(exc, flush=True)
+                continue
+            return build_reference(renderer, output, center=center, altitude=altitude, span=span,
+                                   resolution=resolution, renderer_sha256=fingerprint, graphics_mode=mode)
+    raise RendererStartupError("NaturalForest startup failed in every requested mode:\n" + "\n".join(errors))
+
+
+def probe_camera(executable, output, *, pose, with_depth):
+    mode = "rgbd" if with_depth else "rgb"
+    directory = output / "probes" / mode
+    graphics_mode = os.environ.get("ARRIVAL_UNITY_GRAPHICS", "auto")
+    if graphics_mode == "auto":
+        graphics_mode = "glcore-direct"
+    print(f"Testing NaturalForest {mode} at 320×240 with {graphics_mode}", flush=True)
+    with open_renderer(executable, directory / "unity.log", pose, width=320, height=240,
+                       graphics_mode=graphics_mode, with_depth=with_depth) as renderer:
+        rgb, depth = renderer.capture(pose)
+    contrast = float(rgb.reshape(-1, 3).std(axis=0).max())
+    if contrast < 5:
+        raise ValueError(f"Flightmare replied but the {mode} frame has little spatial contrast ({contrast:.2f})")
+    if not cv2.imwrite(str(directory / "rgb.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+        raise OSError("Could not save the diagnostic frame")
+    result = {"probe": mode, "rgb_contrast": contrast}
+    if depth is not None:
+        _, valid = points_from_depth(depth, renderer.K, pose)
+        result["valid_depth_fraction"] = float(valid.mean())
+        if not valid.any():
+            raise ValueError("Flightmare replied but no valid depth pixels were returned")
+    return result
 
 
 def main():
@@ -226,12 +335,14 @@ def main():
     parser.add_argument("--altitude", type=float, default=65.)
     parser.add_argument("--span", type=float, default=120.)
     parser.add_argument("--resolution", type=float, default=.1)
+    parser.add_argument("--probe", choices=("rgb", "rgbd"), help="Render one diagnostic view without mapping")
     args = parser.parse_args()
-    pose = (*args.center, args.altitude)
-    with open_renderer(args.renderer, args.output / "unity.log", pose, width=1280, height=960) as renderer:
-        result = build_reference(renderer, args.output, center=args.center, altitude=args.altitude,
-                                 span=args.span, resolution=args.resolution,
-                                 renderer_sha256=file_hash(args.renderer))
+    if args.probe:
+        result = probe_camera(args.renderer, args.output, pose=(*args.center, args.altitude),
+                              with_depth=args.probe == "rgbd")
+    else:
+        result = capture_reference(args.renderer, args.output, center=args.center, altitude=args.altitude,
+                                   span=args.span, resolution=args.resolution)
     print(json.dumps(result, indent=2))
 
 

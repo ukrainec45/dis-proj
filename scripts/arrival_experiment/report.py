@@ -1,4 +1,4 @@
-"""Create the arrival table and three NaturalForest figures from saved runs."""
+"""Create the arrival table and three figures from saved runs."""
 
 import argparse
 from pathlib import Path
@@ -68,13 +68,17 @@ def stats(predictions, flights, radius):
     return row
 
 
-def route_figure(reference, cases, routes, tasks, path):
-    fig, axes = plt.subplots(1, 2, figsize=(12, 6), layout="constrained")
+def reference_extent(reference):
     height, width = reference.dsm.shape
     x, y = reference.pixels_to_enu(np.array([-.5, -.5]))
     dx, dy = reference.resolution
+    return x, x+width*dx, y-height*dy, y
+
+
+def route_figure(reference, cases, routes, tasks, path, *, show_route_ids=False):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 6), layout="constrained")
     for (task, row), ax in zip(tasks.items(), axes):
-        ax.imshow(reference.bgr[:, :, ::-1], extent=(x, x+width*dx, y-height*dy, y))
+        ax.imshow(reference.bgr[:, :, ::-1], extent=reference_extent(reference))
         start, goal = np.asarray(row["fastest"]["xy"])[[0, -1]]
         ax.scatter(*np.array([start, goal]).T, c=["white", "orange"], edgecolor="black", zorder=5)
         groups = {}
@@ -82,6 +86,8 @@ def route_figure(reference, cases, routes, tasks, path):
             if case["task"] == task and case["route_id"]:
                 groups.setdefault(case["route_id"], []).append(f"{case['method']} {case['radius_m']} m")
         for route_id, labels in groups.items():
+            if show_route_ids:
+                labels = [route_id[:8], *labels]
             ax.plot(*np.asarray(routes[route_id]["xy"]).T, label="\n".join(labels))
         if groups:
             ax.legend(fontsize=8)

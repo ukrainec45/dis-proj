@@ -44,6 +44,11 @@ int main() {
   Eigen::Matrix<double, 7, 1> extrinsics;
   extrinsics << qx, 0, 0, qw, 0, 0, 0;
   options.camera_extrinsics.emplace(0, extrinsics);
+  // OpenVINS configures the initializer separately from the estimator.
+  options.init_options.num_cameras = options.state_options.num_cameras;
+  options.init_options.use_stereo = options.use_stereo;
+  options.init_options.camera_intrinsics = options.camera_intrinsics;
+  options.init_options.camera_extrinsics = options.camera_extrinsics;
   ov_msckf::VioManager estimator(options);
   Eigen::Matrix<double, 17, 1> initial;
   initial << t0, 0, 0, 0, 1, start, Eigen::Matrix<double, 9, 1>::Zero();
