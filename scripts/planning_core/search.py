@@ -103,7 +103,7 @@ def astar(graph, simulator, *, incremental, threshold, deadline):
             route = edges_to(label)
             state = (label.state if incremental else
                      simulator.evaluate(route, expired=lambda: monotonic() >= deadline))
-            if state is None:
+            if state is None or (not incremental and monotonic() >= deadline):
                 return result(False)
             evaluations += 1
             successes = int(np.count_nonzero(state.status == ARRIVED))
@@ -118,6 +118,8 @@ def astar(graph, simulator, *, incremental, threshold, deadline):
             if not bit or label.visited & bit:
                 continue
             state = simulator.advance(label.state, edge) if incremental else None
+            if incremental and monotonic() >= deadline:
+                return result(False)
             elapsed = label.elapsed + edge.duration
             if incremental:
                 if edge.target == GOAL:
@@ -172,7 +174,7 @@ def emoa_post(graph, simulator, *, threshold, deadline):
         nonlocal evaluations, timed_out, best_label, best_successes
         route = edges_to(label)
         state = simulator.evaluate(route, expired=lambda: monotonic() >= deadline)
-        if state is None:
+        if state is None or monotonic() >= deadline:
             timed_out = True
             return
         evaluations += 1

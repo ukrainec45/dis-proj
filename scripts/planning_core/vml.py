@@ -59,8 +59,8 @@ class ResearchRaster(RasterMap):
 class CorrectionMap:
     def __init__(self, image, dem, visibility_zones, crs, *, mask_pixel_m=.5):
         self.reference = ResearchRaster(image, dem, crs, mask_pixel_m)
-        frame = gpd.read_file(visibility_zones).to_crs(crs)
-        self.smoke = union_all(frame.geometry.to_numpy())
+        frame = gpd.read_file(visibility_zones).to_crs(crs) if visibility_zones is not None else None
+        self.smoke = union_all(frame.geometry.to_numpy() if frame is not None else [])
         prepare(self.smoke)
         self.crs = crs
 

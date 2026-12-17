@@ -27,11 +27,8 @@ def read_image_aoi(path, aoi):
     return subset, [win_left, win_right, win_bottom, win_top]
 
 
-def read_rgb_aoi(path, aoi, pixel_size_m):
-    import rasterio
-    from rasterio.enums import Resampling
+def rgb_aoi_grid(aoi, pixel_size_m):
     from rasterio.transform import from_origin
-    from rasterio.vrt import WarpedVRT
 
     if aoi.crs is None:
         raise ValueError("AOI must have a CRS before reading an RGB orthophoto")
@@ -43,13 +40,22 @@ def read_rgb_aoi(path, aoi, pixel_size_m):
     if width <= 0 or height <= 0:
         raise ValueError("AOI must have a positive area")
     transform = from_origin(left, top, pixel_size_m, pixel_size_m)
+    return height, width, [left, right, bottom, top], transform
+
+
+def read_rgb_aoi(path, aoi, pixel_size_m):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
+    height, width, extent, transform = rgb_aoi_grid(aoi, pixel_size_m)
     with rasterio.open(path) as src:
         if src.count < 3:
             raise ValueError("RGB orthophoto must contain at least three bands")
         with WarpedVRT(src, crs=aoi.crs, transform=transform, width=width,
                        height=height, resampling=Resampling.bilinear) as vrt:
             rgb = np.moveaxis(vrt.read((1, 2, 3)), 0, -1)
-    return rgb, [left, right, bottom, top], transform
+    return rgb, extent, transform
 
 
 def normalize(array):

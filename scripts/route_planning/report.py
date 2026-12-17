@@ -34,7 +34,8 @@ def write_table(path, rows):
             writer.writerows(rows)
 
 
-def write_map(path, scene, graph, selected, half_width, *, diagnostic=None, method_names=None):
+def write_map(path, scene, graph, selected, half_width, *, diagnostic=None, method_names=None,
+              origins=None):
     methods = {
         "astar_post": "A* · complete-route scoring",
         "astar_incremental": "A* · scoring during search",
@@ -50,6 +51,7 @@ def write_map(path, scene, graph, selected, half_width, *, diagnostic=None, meth
     colours = matplotlib.colors.ListedColormap(["#fafaf8", "#c7d2dd", "#746b68"])
     figure_points = [np.asarray([graph.start_xy, graph.goal_xy])]
     for ax, (method, title) in zip(axes, methods.items()):
+        origin = (origins or {}).get(method)
         ax.imshow(mask, extent=(xmin, xmax, ymin, ymax), cmap=colours, vmin=0, vmax=2)
         ax.add_patch(Circle(graph.goal_xy, graph.radius, facecolor="#b8dfae", edgecolor="#377c46"))
         ax.scatter(*graph.start_xy, c="#242424", s=18, zorder=5)
@@ -75,9 +77,14 @@ def write_map(path, scene, graph, selected, half_width, *, diagnostic=None, meth
                 shown = np.r_[outside[:12], within[:12]]
                 if len(shown):
                     figure_points.append(stack[shown].reshape(-1, 2))
-                ax.plot(*nominal.T, c="#143448", lw=1.6,
-                        linestyle="-" if method in selected else "--")
-        if method not in selected:
+                ax.plot(*nominal.T, c="#143448", lw=1.6, linestyle=(
+                    "--" if method not in selected or origin == "diagnostic_fastest" else "-"))
+        if origin in ("best_candidate", "diagnostic_fastest"):
+            text = {"best_candidate": "Best evaluated candidate",
+                    "diagnostic_fastest": "Diagnostic fastest path"}[origin]
+            ax.text(.5, .06, text, transform=ax.transAxes, ha="center", fontsize=8,
+                    bbox={"facecolor": "white", "edgecolor": "none", "alpha": .85})
+        elif method not in selected:
             text = "No eligible route found"
             if diagnostic is not None:
                 text += "\nFastest path shown for reference"

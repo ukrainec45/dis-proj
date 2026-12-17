@@ -1,5 +1,34 @@
 # Експеримент NaturalForest
 
+## Планування на п’яти ділянках і запуск збережених маршрутів
+
+З кореня репозиторію запустіть у PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.arrival_experiment.preflight --source-root 'C:\PhD\Знімки' --output 'results\preflight-5m'
+```
+
+Команда виконує чотири методи на кожній ділянці з допуском 5 м і лімітом
+300 с на метод. Вона зберігає маршрут нижче порога, якщо метод оцінив
+повний кандидат, і додає діагностичний шлях за відсутності такого кандидата.
+У `results/summary.csv` є статуси пошуку й незалежні оцінки. Повторіть
+ту саму команду після переривання, щоб продовжити з готових результатів.
+
+Щоб додати виправлений прогін Berezivka до наявної кампанії, запустіть:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.arrival_experiment.preflight --source-root 'C:\PhD\Знімки' --output 'results\preflight-5m' --site Berezivka
+```
+
+Команда запустить тільки Berezivka й оновить спільний звіт та архіви.
+
+Розпакуйте `code.zip`, `inputs.zip` і `results.zip` в одну папку на
+Google Drive. Відкрийте `code/preflight_colab.ipynb` і вкажіть її шлях
+у `BUNDLE`. За `TRIALS = 0` ноутбук перевіряє RGB-D на старті, посередині
+й біля фінішу. Для сенсорних польотів виберіть GPU і задайте кількість
+реалізацій до 100. Світи Gazebo є для Agro, Berezivka, Pulyny й Pyatka.
+Для Житомира пакет містить результати планування на Sentinel‑2.
+
 ## Gazebo Sim у Colab
 
 Завантажте [ноутбук Gazebo](gazebo_arrival_colab.ipynb) і окрему папку

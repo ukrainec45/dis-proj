@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
+import rasterio
 
 from .config import FORMAT_VERSION, PipelineConfig
 from .edges import build_directed_edges
 from ..utils.grid import (delivery_zone_mask, occupancy_from_zones,
                           point_to_cell)
-from ..utils.raster import read_dem_grid, read_rgb_aoi
+from ..utils.raster import read_dem_grid, rgb_aoi_grid
 from ..utils.terrain import patch_centre_height
 from ..utils.visibility import visibility_from_zones
 from ..utils.wind import generate_synthetic_wind
@@ -94,19 +95,19 @@ def build_scene_edges(config: PipelineConfig):
         if config.source_paths["visibility_zones"] else None
     )
 
-    rgb, raw_extent, transform = read_rgb_aoi(
-        config.source_paths["rgb_image"], aoi, config.grid.pixel_size_m)
+    with rasterio.open(config.source_paths["rgb_image"]) as rgb:
+        if rgb.count < 3 or rgb.crs is None:
+            raise ValueError("Expected a georeferenced RGB raster with at least three bands")
+    height, width, raw_extent, transform = rgb_aoi_grid(aoi, config.grid.pixel_size_m)
     steps = int(round(config.grid.cell_size_m / config.grid.pixel_size_m))
-    rows, cols = rgb.shape[0] // steps, rgb.shape[1] // steps
+    rows, cols = height // steps, width // steps
     if rows <= 0 or cols <= 0:
         raise ValueError("AOI does not contain a complete planner cell")
     fine_rows, fine_cols = rows * steps, cols * steps
-    rgb = rgb[:fine_rows, :fine_cols]
     xmin, _, _, ymax = map(float, raw_extent)
     extent = np.asarray([xmin, xmin + cols * config.grid.cell_size_m,
                          ymax - rows * config.grid.cell_size_m, ymax], dtype=float)
-    dem_fine = read_dem_grid(config.source_paths["dem"], aoi.crs, transform,
-                             rgb.shape[0], rgb.shape[1])[:fine_rows, :fine_cols]
+    dem_fine = read_dem_grid(config.source_paths["dem"], aoi.crs, transform, fine_rows, fine_cols)
     dem_center, dem_max = _cell_dem_layers(dem_fine, rows, cols, steps)
     occupancy = occupancy_from_zones(extent, rows, cols, nfz)
     occupancy |= ~np.isfinite(dem_center)
