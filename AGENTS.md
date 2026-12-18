@@ -27,3 +27,9 @@ This is a **design-phase research project**. No executable code exists yet. The 
 - Satellite data source: Sentinel-2; DEM: SRTM/Copernicus.
 - Wind data: GFS/ECMWF GRIB2.
 - Papers target Ukrainian academic conferences (ЖВІ, ІКТ, КТІПР).
+
+## Test cadence
+
+- Run the full test suite for the affected module only after completing a coherent unit of work. Do not rerun the full suite after each small edit.
+- During implementation, run targeted tests when needed to check the behavior just changed.
+- For the correction-model training module, run `scripts/correction_models/test_training.ps1` at the end of the unit of work. It runs the complete `scripts/correction_models/tests` suite.

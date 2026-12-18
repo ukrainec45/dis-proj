@@ -333,6 +333,13 @@ python -m scripts.correction_models evaluate RUN OUTPUT/dataset.json FINAL_OUTPU
 python -m pytest scripts/correction_models/tests -q
 ```
 
+Щоб запустити повний набір тестів навчального модуля з кореня репозиторію,
+виконайте в PowerShell таку команду.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\correction_models\test_training.ps1
+```
+
 Тести синтетичні, без мережі/GPU та без емпіричних наукових результатів. Не переносіть на Drive
 локальні тестові папки й `__pycache__`. `results/`, `runtime/`, `model_cache/` і `data/` виключені з Git;
 для відтворення експерименту архівуйте погоджені дані й артефакти окремо.
