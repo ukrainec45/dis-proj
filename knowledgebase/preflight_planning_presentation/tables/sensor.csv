@@ -1,0 +1,9 @@
+﻿site,method,trial,status,reason,duration_s,end_m,max_deviation_m,accepted,attempts,frames,updates_120s,max_gap_s,window_start,window_end,updates_in_window,no_tracks
+Agro,T,1,navigation_lost,msckf_update_timeout,126.4,,12.66654150637998,11,12,1264,859,5.1,121.4,126.4,0,48
+Agro,P,1,navigation_lost,msckf_update_timeout,126.4,,12.66654150637998,11,12,1264,859,5.1,121.4,126.4,0,48
+Agro,I,1,navigation_lost,msckf_update_timeout,126.4,,12.66654150637998,11,12,1264,859,5.1,121.4,126.4,0,48
+Agro,E,1,navigation_lost,msckf_update_timeout,259.7,,17.147704606553646,25,25,2597,811,5.1,121.4,126.4,41,0
+Pyatka,T,1,navigation_lost,msckf_update_timeout,127.3,,15.770499109567027,11,12,1273,1073,5.1,122.3,127.3,0,48
+Pyatka,P,1,navigation_lost,msckf_update_timeout,127.3,,15.770499109567027,11,12,1273,1073,5.1,122.3,127.3,0,48
+Pyatka,I,1,navigation_lost,msckf_update_timeout,127.3,,15.770499109567027,11,12,1273,1073,5.1,122.3,127.3,0,48
+Pyatka,E,1,completed,,184.2,9.207356150381743,28.236997355882977,17,18,1842,971,4.0,122.3,127.3,48,0
